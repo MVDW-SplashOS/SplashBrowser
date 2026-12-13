@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Render spike test page</title>
+<style>
+  body { margin: 0; font: 16px sans-serif; background: #f6f5f4; color: #241f31; }
+  #field { position: absolute; left: 16px; top: 16px; width: 360px; font-size: 18px; padding: 6px; }
+  #echo { position: absolute; left: 16px; top: 64px; font-size: 20px; }
+  #spinner {
+    position: absolute; left: 420px; top: 16px; width: 80px; height: 80px;
+    background: linear-gradient(135deg, #3584e4, #e01b24);
+    animation: spin 2s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  select { position: absolute; left: 16px; top: 120px; font-size: 16px; }
+  #grid { position: absolute; left: 16px; top: 180px; right: 16px; }
+  .swatch { display: inline-block; width: 60px; height: 60px; margin: 4px; }
+  #tall { height: 2000px; }
+</style>
+</head>
+<body>
+  <input id="field" placeholder="type here" autofocus>
+  <div id="echo">echo: </div>
+  <div id="spinner"></div>
+  <select><option>Option one</option><option>Option two</option><option>Option three</option></select>
+  <div id="grid"></div>
+  <div id="tall"></div>
+<script>
+  const field = document.getElementById('field');
+  const echo = document.getElementById('echo');
+  field.addEventListener('input', () => { echo.textContent = 'echo: ' + field.value; });
+  const grid = document.getElementById('grid');
+  for (let i = 0; i < 24; i++) {
+    const s = document.createElement('div');
+    s.className = 'swatch';
+    s.style.background = `hsl(${i * 15}, 70%, 55%)`;
+    grid.appendChild(s);
+  }
+</script>
+</body>
+</html>

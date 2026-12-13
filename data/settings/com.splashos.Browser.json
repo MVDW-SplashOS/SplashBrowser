@@ -1,0 +1,72 @@
+{
+  "api": 1,
+  "groups": [
+    {
+      "title": "Search",
+      "settings": [
+        {
+          "key": "search-engine",
+          "type": "choice",
+          "title": "Search Engine",
+          "default": "duckduckgo",
+          "choices": [
+            {
+              "value": "duckduckgo",
+              "title": "DuckDuckGo"
+            },
+            {
+              "value": "startpage",
+              "title": "Startpage"
+            },
+            {
+              "value": "brave",
+              "title": "Brave Search"
+            },
+            {
+              "value": "ecosia",
+              "title": "Ecosia"
+            },
+            {
+              "value": "custom",
+              "title": "Other"
+            }
+          ]
+        },
+        {
+          "key": "search-url",
+          "type": "text",
+          "title": "Search Address",
+          "default": "https://duckduckgo.com/?q=%s",
+          "enabled_when": {
+            "search-engine": "custom"
+          }
+        }
+      ],
+      "description": "For words typed in the address bar. For another search engine, put %s where the words go in its address."
+    },
+    {
+      "title": "New Windows and Tabs",
+      "settings": [
+        {
+          "key": "start-page",
+          "type": "text",
+          "title": "Start Page",
+          "default": ""
+        }
+      ],
+      "description": "Leave the start page empty for a blank page."
+    },
+    {
+      "title": "Privacy",
+      "settings": [
+        {
+          "key": "block-ads",
+          "type": "switch",
+          "title": "Block Ads and Trackers",
+          "subtitle": "Takes effect for pages loaded after the change",
+          "default": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+# Checks every push and pull request. The engine-from-source build and the
+# patch-stack check need the self-hosted runner and are not here yet.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  rust:
+    runs-on: ubuntu-24.04
+    # GTK 4.16 / libadwaita 1.6 or newer (Ubuntu 24.04 ships 4.14 / 1.5).
+    container: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential cmake pkg-config \
+            libgtk-4-dev libadwaita-1-dev python3
+
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      # The prebuilt CEF distribution (~350 MB download, ~1.8 GB unpacked).
+      - name: Cache CEF
+        uses: actions/cache@v4
+        with:
+          path: .cef
+          key: cef-${{ hashFiles('.cargo/config.toml') }}
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+  engine-tools:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: cc_wrapper redirect tests
+        run: engine/tools/test_redirect_cc.sh
+
+      - name: Python tools compile
+        run: python3 -m py_compile engine/tools/*.py crates/splash-adblock/tools/*.py

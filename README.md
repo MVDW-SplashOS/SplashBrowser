@@ -1,0 +1,121 @@
+# SplashBrowser
+
+The SplashOS browser: Chromium (through CEF, windowless) under a native Rust
+GTK4/libadwaita interface, with built-in content blocking. The engine will be
+built from source with ungoogled-chromium and selected Brave patches. For now
+it runs on CEF's prebuilt binaries.
+
+Status: early. It browses with tabs, the address bar, back/forward/reload and
+content blocking, with its settings in SplashOS Settings. Downloads and
+saving pages (`Ctrl+S`, videos included) go through SplashOS Downloads. No
+history or bookmarks yet.
+
+## Layout
+
+```
+crates/
+  splash-browser/   the binary: startup, single instance, profile paths
+  splash-ui/        windows, tabs, address bar (libadwaita); no CEF types
+  splash-engine/    WebView widget + CEF runtime: the only crate that touches CEF
+  splash-adblock/   content blocking (Brave's adblock-rust), no CEF
+engine/             Chromium/CEF/ungoogled/Brave version pins, patch-stack tools
+spikes/             frozen experiments with results (render, patch-stack,
+                    farbling, adblock); the crates grew out of them
+```
+
+`splash-engine` exposes a `WebView` widget (properties `uri`, `title`,
+`is-loading`, `can-go-back`, `can-go-forward`; signals `new-tab-requested`,
+`closed`), plus `Runtime` and `Config`. A Chromium update touches
+`splash-engine` and `engine/`, never the UI.
+
+## Building
+
+```sh
+cargo build                 # first build fetches CEF into .cef/ (~1.8 GB)
+cargo test --workspace
+./target/debug/splash-browser [URL or search ...]
+```
+
+Needs GTK ≥ 4.16, libadwaita ≥ 1.6, CMake and a C++ compiler (for CEF's
+wrapper library). `libcef.so` is copied next to the binary and found through
+its rpath.
+
+### Settings
+
+The browser's settings are a page of SplashOS Settings (Apps → Browser; the
+menu's Settings item opens it). `data/settings/com.splashos.Browser.json`
+declares them and is installed as
+`/usr/share/splashos/settings/com.splashos.Browser.json`. The user's choices
+are in `$XDG_CONFIG_HOME/splashos/settings/com.splashos.Browser.json`; the
+browser watches that file (`crates/splash-ui/src/prefs.rs`, which takes the
+defaults from the same declaration). Today: search engine, start page, and
+content blocking. Install `data/com.splashos.Browser.desktop` too: Settings
+lists apps by their desktop files.
+
+### Downloads
+
+Downloads are SplashOS Downloads' job
+([SplashDownloads](https://github.com/MVDW-SplashOS/SplashDownloads), the D-Bus
+service `com.splashos.Downloads`). Its rules say where a file goes and whether
+to ask. The browser downloads the file itself and reports its progress there,
+and stops it when the user cancels it there
+(`crates/splash-ui/src/downloads.rs`).
+
+`Ctrl+S` (menu: Save Page…) asks Downloads what the page can be saved as and
+shows the save dialog with that choice: *Video* and *Audio Only* on video
+sites (Downloads fetches them with yt-dlp), *Web Page, Single File* (MHTML,
+from DevTools' `Page.captureSnapshot`), *Web Page, HTML Only*, or the *File*
+when the address is a file. `Ctrl+Shift+Y` shows the Downloads window.
+
+Without Downloads, files go to the Downloads folder and pages can still be
+saved, but videos cannot. The save dialog is `GtkFileChooserNative`: the
+newer `GtkFileDialog` has no choices.
+
+### Content blocking data
+
+The browser reads `$XDG_DATA_HOME/splash-browser/adblock/`, or the directory in
+`SPLASH_ADBLOCK_DIR`:
+
+```
+lists/*.txt       filter lists (EasyList, EasyPrivacy, uBO's lists as ubo-*.txt;
+                  only ubo-* lists may use trusted scriptlets)
+resources.json    scriptlets + redirect resources
+```
+
+To make `resources.json` from a uBlock Origin checkout:
+
+```sh
+python3 crates/splash-adblock/tools/ubo_resources.py <uBlock> /tmp/ubo-scriptlets.json
+cargo run -p splash-adblock --bin splash-adblock-resources -- /tmp/ubo-scriptlets.json <uBlock> resources.json
+```
+
+Downloading and updating the lists in the browser itself is not done yet.
+
+### Environment
+
+| variable | effect |
+|---|---|
+| `SPLASH_PROFILE_DIR` | profile (default `$XDG_DATA_HOME/splash-browser/profile`) |
+| `SPLASH_ADBLOCK_DIR` | filter data (see above) |
+| `SPLASH_OZONE` | Chromium's Ozone platform, default `wayland` |
+| `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |
+| `SPLASH_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
+| `SPLASH_FRAMES=cpu` | CPU frames instead of dmabuf |
+| `RUST_LOG` | logging, e.g. `splash=debug` |
+
+`splash-browser --selftest-dmabuf` checks the GPU frame path without CEF.
+
+## Known gaps
+
+- dmabuf frames from CEF are unverified (the development VM has no GPU), so
+  CPU frames are used there. Test on real hardware.
+- Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
+- Not handled yet: IME, clipboard integration, drag and drop, DevTools,
+  JavaScript dialogs, permission prompts, file choosers (`<input type=file>`).
+- Downloads: no pause/resume, and an interrupted download starts over.
+- Content blocking: no procedural cosmetic filters, list updates only apply
+  to new tabs (see `spikes/adblock`).
+
+## License
+
+GPL-3.0-or-later.

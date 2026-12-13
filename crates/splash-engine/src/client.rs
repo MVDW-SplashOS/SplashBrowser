@@ -1,0 +1,284 @@
+//! Per-browser CEF handlers. All but the request handler run on the CEF UI
+//! thread (= GTK main thread) and update their WebView through a weak ref.
+//! The request handler runs on Chromium's network thread and holds no view.
+
+use cef::*;
+use gtk::glib;
+use gtk::prelude::*;
+
+use crate::webview::WebView;
+
+type View = glib::WeakRef<WebView>;
+
+pub(crate) fn create_browser(view: &WebView, uri: &str) {
+    let window_info = WindowInfo {
+        windowless_rendering_enabled: true as _,
+        shared_texture_enabled: view.dmabuf_mode() as _,
+        // Frames are requested from GTK's frame clock (WebView::track_size).
+        external_begin_frame_enabled: view.external_begin_frame() as _,
+        ..Default::default()
+    };
+    let settings = BrowserSettings {
+        windowless_frame_rate: 60,
+        // Opaque white until the page paints; avoids transparent first frames.
+        background_color: 0xffff_ffff,
+        ..Default::default()
+    };
+    let weak = view.downgrade();
+    let mut client = SplashClient::new(
+        SplashRenderHandler::new(weak.clone()),
+        SplashDisplayHandler::new(weak.clone()),
+        SplashLoadHandler::new(weak.clone()),
+        SplashLifeSpanHandler::new(weak),
+        SplashRequestHandler::new(),
+        crate::downloads::SplashDownloadHandler::new(view.downgrade()),
+    );
+    let mut extra_info = crate::adblock::browser_extra_info();
+    let ok = browser_host_create_browser(
+        Some(&window_info),
+        Some(&mut client),
+        Some(&uri.into()),
+        Some(&settings),
+        extra_info.as_mut(),
+        None,
+    );
+    if ok != 1 {
+        log::error!("browser creation failed");
+        view.browser_closed();
+    }
+}
+
+wrap_client! {
+    struct SplashClient {
+        render: RenderHandler,
+        display: DisplayHandler,
+        load: LoadHandler,
+        life_span: LifeSpanHandler,
+        request: RequestHandler,
+        download: DownloadHandler,
+    }
+
+    impl Client {
+        fn render_handler(&self) -> Option<RenderHandler> { Some(self.render.clone()) }
+        fn display_handler(&self) -> Option<DisplayHandler> { Some(self.display.clone()) }
+        fn load_handler(&self) -> Option<LoadHandler> { Some(self.load.clone()) }
+        fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.life_span.clone()) }
+        fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
+        fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
+    }
+}
+
+wrap_render_handler! {
+    struct SplashRenderHandler {
+        view: View,
+    }
+
+    impl RenderHandler {
+        fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
+            let (w, h) = self.view.upgrade().map_or((800, 600), |v| v.logical_size());
+            if let Some(rect) = rect {
+                *rect = Rect { x: 0, y: 0, width: w.max(1), height: h.max(1) };
+            }
+        }
+
+        fn screen_info(
+            &self,
+            _browser: Option<&mut Browser>,
+            screen_info: Option<&mut ScreenInfo>,
+        ) -> ::std::os::raw::c_int {
+            let (Some(info), Some(view)) = (screen_info, self.view.upgrade()) else { return 0 };
+            let (w, h) = view.logical_size();
+            info.device_scale_factor = view.scale() as f32;
+            info.depth = 24;
+            info.depth_per_component = 8;
+            info.rect = Rect { x: 0, y: 0, width: w.max(1), height: h.max(1) };
+            info.available_rect = info.rect.clone();
+            1
+        }
+
+        fn on_popup_show(&self, _browser: Option<&mut Browser>, show: ::std::os::raw::c_int) {
+            if let Some(view) = self.view.upgrade() {
+                view.popup_show(show != 0);
+            }
+        }
+
+        fn on_popup_size(&self, _browser: Option<&mut Browser>, rect: Option<&Rect>) {
+            if let (Some(view), Some(r)) = (self.view.upgrade(), rect) {
+                view.popup_move(r.x, r.y, r.width, r.height);
+            }
+        }
+
+        fn on_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            buffer: *const u8,
+            width: ::std::os::raw::c_int,
+            height: ::std::os::raw::c_int,
+        ) {
+            let Some(view) = self.view.upgrade() else { return };
+            if buffer.is_null() || width <= 0 || height <= 0 {
+                return;
+            }
+            let len = width as usize * height as usize * 4;
+            // SAFETY: CEF guarantees width*height*4 bytes of BGRA for this call.
+            let pixels = unsafe { std::slice::from_raw_parts(buffer, len) };
+            view.on_cpu_frame(is_popup(&type_), pixels, width, height);
+        }
+
+        fn on_accelerated_paint(
+            &self,
+            _browser: Option<&mut Browser>,
+            type_: PaintElementType,
+            _dirty_rects: Option<&[Rect]>,
+            info: Option<&AcceleratedPaintInfo>,
+        ) {
+            if let (Some(view), Some(info)) = (self.view.upgrade(), info) {
+                view.on_dmabuf_frame(is_popup(&type_), info);
+            }
+        }
+    }
+}
+
+fn is_popup(type_: &PaintElementType) -> bool {
+    *type_.as_ref() == sys::cef_paint_element_type_t::PET_POPUP
+}
+
+wrap_display_handler! {
+    struct SplashDisplayHandler {
+        view: View,
+    }
+
+    impl DisplayHandler {
+        fn on_address_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            url: Option<&CefString>,
+        ) {
+            let is_main = frame.is_some_and(|f| f.is_main() == 1);
+            if let (true, Some(view), Some(url)) = (is_main, self.view.upgrade(), url) {
+                view.set_uri(&url.to_string());
+            }
+        }
+
+        fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
+            if let (Some(view), Some(title)) = (self.view.upgrade(), title) {
+                view.set_title(&title.to_string());
+            }
+        }
+
+        fn on_cursor_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            _cursor: ::std::os::raw::c_ulong,
+            type_: CursorType,
+            _custom_cursor_info: Option<&CursorInfo>,
+        ) -> ::std::os::raw::c_int {
+            use sys::cef_cursor_type_t as C;
+            let name = match *type_.as_ref() {
+                C::CT_HAND => "pointer",
+                C::CT_IBEAM => "text",
+                C::CT_CROSS => "crosshair",
+                C::CT_WAIT => "wait",
+                C::CT_PROGRESS => "progress",
+                C::CT_HELP => "help",
+                C::CT_MOVE => "move",
+                C::CT_NOTALLOWED => "not-allowed",
+                C::CT_EASTWESTRESIZE | C::CT_COLUMNRESIZE => "ew-resize",
+                C::CT_NORTHSOUTHRESIZE | C::CT_ROWRESIZE => "ns-resize",
+                C::CT_GRAB => "grab",
+                C::CT_GRABBING => "grabbing",
+                _ => "default",
+            };
+            if let Some(view) = self.view.upgrade() {
+                view.set_page_cursor(name);
+            }
+            1
+        }
+    }
+}
+
+wrap_load_handler! {
+    struct SplashLoadHandler {
+        view: View,
+    }
+
+    impl LoadHandler {
+        fn on_loading_state_change(
+            &self,
+            _browser: Option<&mut Browser>,
+            is_loading: ::std::os::raw::c_int,
+            can_go_back: ::std::os::raw::c_int,
+            can_go_forward: ::std::os::raw::c_int,
+        ) {
+            if let Some(view) = self.view.upgrade() {
+                view.set_loading_state(is_loading != 0, can_go_back != 0, can_go_forward != 0);
+            }
+        }
+    }
+}
+
+wrap_life_span_handler! {
+    struct SplashLifeSpanHandler {
+        view: View,
+    }
+
+    impl LifeSpanHandler {
+        fn on_before_popup(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _popup_id: ::std::os::raw::c_int,
+            target_url: Option<&CefString>,
+            _target_frame_name: Option<&CefString>,
+            _target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+            _popup_features: Option<&PopupFeatures>,
+            _window_info: Option<&mut WindowInfo>,
+            _client: Option<&mut Option<Client>>,
+            _settings: Option<&mut BrowserSettings>,
+            _extra_info: Option<&mut Option<DictionaryValue>>,
+            _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
+        ) -> ::std::os::raw::c_int {
+            // No native popup windows off-screen: the UI opens a tab instead.
+            // (The new page has no window.opener; see engine README.)
+            if let (Some(view), Some(url)) = (self.view.upgrade(), target_url) {
+                view.request_new_tab(&url.to_string());
+            }
+            1
+        }
+
+        fn on_after_created(&self, browser: Option<&mut Browser>) {
+            if let (Some(view), Some(browser)) = (self.view.upgrade(), browser) {
+                view.attach_browser(browser.clone());
+            }
+        }
+
+        fn on_before_close(&self, _browser: Option<&mut Browser>) {
+            if let Some(view) = self.view.upgrade() {
+                view.browser_closed();
+            }
+        }
+    }
+}
+
+wrap_request_handler! {
+    struct SplashRequestHandler {}
+
+    impl RequestHandler {
+        fn resource_request_handler(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _is_navigation: ::std::os::raw::c_int,
+            _is_download: ::std::os::raw::c_int,
+            request_initiator: Option<&CefString>,
+            _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
+        ) -> Option<ResourceRequestHandler> {
+            crate::adblock::request_handler(frame.as_deref(), request?, request_initiator)
+        }
+    }
+}

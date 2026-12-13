@@ -1,0 +1,15 @@
+[package]
+name = "splash-render-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Spike: CEF off-screen frames shown in a GTK4/libadwaita window (dmabuf + CPU paths)"
+
+[dependencies]
+# Prebuilt upstream CEF for the spike; the real browser builds its own CEF.
+cef = "=158.1.1"
+gtk = { package = "gtk4", version = "0.9", features = ["v4_16"] }
+adw = { package = "libadwaita", version = "0.7", features = ["v1_6"] }
+khronos-egl = { version = "6", features = ["dynamic"] }
+glow = "0.16"
+libc = "0.2"

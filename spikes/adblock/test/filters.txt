@@ -1,0 +1,17 @@
+! Network
+||ads.test^
+@@||ads.test/allowed.js$script
+||tracker.test^
+||cdn.test/analytics.js$script,redirect=noop.js
+||site.test^$removeparam=utm_source
+! Cosmetic: site-specific, generic class/id, generic complex
+site.test##.ad-banner
+other.test##.promo
+##.generic-ad
+###generic-id-ad
+##.generic-late-ad
+##div[data-ad="1"]
+! Scriptlets
+site.test##+js(set-constant, pageFlag, true)
+site.test##+js(json-prune, adPlacements playerAds)
+site.test##+js(trusted-set-constant, trustedFlag, 42)

@@ -1,0 +1,174 @@
+//! SplashBrowser.
+//!
+//!   splash-browser [URL or search ...]
+//!   splash-browser --selftest-dmabuf     checks the GPU frame path (no CEF)
+//!
+//! One process per user session: a second launch hands its URLs to the
+//! running browser over D-Bus and exits, before Chromium starts (two CEF
+//! instances must not share a profile).
+//!
+//! Environment: SPLASH_PROFILE_DIR, SPLASH_ADBLOCK_DIR (default under
+//! $XDG_DATA_HOME/splash-browser), SPLASH_OZONE (wayland), SPLASH_CEF_FLAGS,
+//! SPLASH_NO_SANDBOX, RUST_LOG; engine knobs are listed in splash-engine.
+
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::rc::Rc;
+
+use adw::prelude::*;
+use gtk::{gio, glib};
+use splash_ui::prefs::Prefs;
+use splash_ui::{APP_ID, BrowserWindow, address};
+
+fn main() -> ExitCode {
+    // Chromium subprocesses re-execute this binary: before anything else.
+    if let Some(code) = splash_engine::run_subprocess() {
+        return ExitCode::from(code.clamp(0, 255) as u8);
+    }
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,splash=info")).init();
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "--selftest-dmabuf") {
+        return splash_engine::selftest_dmabuf();
+    }
+    // The user's settings (SplashOS Settings → Apps → Browser).
+    let prefs = Prefs::load();
+    let search = prefs.search_template();
+    let uris: Vec<String> =
+        args.iter().skip(1).filter(|a| !a.starts_with("--")).filter_map(|a| address::to_uri(a, &search)).collect();
+
+    if let Err(e) = adw::init() {
+        eprintln!("cannot start GTK: {e}");
+        return ExitCode::FAILURE;
+    }
+    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_OPEN).build();
+    if let Err(e) = app.register(None::<&gio::Cancellable>) {
+        eprintln!("cannot register {APP_ID}: {e}");
+        return ExitCode::FAILURE;
+    }
+    if app.is_remote() {
+        // Another SplashBrowser is running: let it open the windows.
+        if uris.is_empty() {
+            app.activate();
+        } else {
+            let files: Vec<gio::File> = uris.iter().map(|u| gio::File::for_uri(u)).collect();
+            app.open(&files, "");
+        }
+        if let Some(conn) = app.dbus_connection() {
+            let _ = conn.flush_sync(None::<&gio::Cancellable>);
+        }
+        // without dropping `app`: GApplication warns when a registered
+        // application goes away without having run
+        std::process::exit(0);
+    }
+
+    let runtime = match splash_engine::Runtime::start(engine_config()) {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("cannot start the web engine: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // downloads go through SplashOS Downloads
+    splash_ui::downloads::install();
+    splash_engine::set_content_blocking(prefs.block_ads());
+    prefs.connect_changed(|prefs| {
+        log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });
+        splash_engine::set_content_blocking(prefs.block_ads());
+    });
+
+    // URLs from this launch open in the first window.
+    let initial = Rc::new(RefCell::new(uris));
+    let p = prefs.clone();
+    app.connect_activate(move |app| {
+        let uris = std::mem::take(&mut *initial.borrow_mut());
+        open_window(app, &p, if uris.is_empty() { vec![p.start_page()] } else { uris });
+    });
+    let p = prefs.clone();
+    app.connect_open(move |app, files, _| {
+        let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
+        let active = app.active_window();
+        let opened = BROWSER_WINDOWS.with_borrow(|ws| {
+            let b = ws.iter().find(|b| Some(b.window.upcast_ref::<gtk::Window>()) == active.as_ref())?;
+            for uri in &uris {
+                b.open_tab(uri, true);
+            }
+            b.window.present();
+            Some(())
+        });
+        if opened.is_none() {
+            open_window(app, &p, uris);
+        }
+    });
+
+    // The session ends apps with SIGTERM: close windows (and so browsers)
+    // properly instead of quitting under CEF's feet.
+    let a = app.clone();
+    glib::unix_signal_add_local(15, move || {
+        for window in a.windows() {
+            window.close();
+        }
+        glib::ControlFlow::Continue
+    });
+
+    let status = app.run_with_args(&args[..1]);
+    drop(BROWSER_WINDOWS.with_borrow_mut(std::mem::take));
+    runtime.shutdown();
+    ExitCode::from(status.value().clamp(0, 255) as u8)
+}
+
+thread_local! {
+    static BROWSER_WINDOWS: RefCell<Vec<BrowserWindow>> = const { RefCell::new(Vec::new()) };
+}
+
+fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>) {
+    let browser = BrowserWindow::new(app, prefs);
+    for (i, uri) in uris.iter().enumerate() {
+        browser.open_tab(uri, i == 0);
+    }
+    browser.window.connect_destroy(|window| {
+        // Drop the entry outside the borrow: dropping it releases widgets,
+        // which can run handlers that look at the list again.
+        let gone = BROWSER_WINDOWS.with_borrow_mut(|ws| {
+            let i = ws.iter().position(|b| &b.window == window)?;
+            Some(ws.remove(i))
+        });
+        drop(gone);
+    });
+    browser.window.present();
+    BROWSER_WINDOWS.with_borrow_mut(|ws| ws.push(browser));
+}
+
+fn data_dir(env: &str, name: &str) -> PathBuf {
+    std::env::var_os(env).map(PathBuf::from).unwrap_or_else(|| glib::user_data_dir().join("splash-browser").join(name))
+}
+
+fn engine_config() -> splash_engine::Config {
+    let mut config = splash_engine::Config::new(data_dir("SPLASH_PROFILE_DIR", "profile"));
+    if let Ok(ozone) = std::env::var("SPLASH_OZONE") {
+        config.ozone = ozone;
+    }
+    config.no_sandbox = std::env::var_os("SPLASH_NO_SANDBOX").is_some();
+    if let Ok(flags) = std::env::var("SPLASH_CEF_FLAGS") {
+        config.switches = flags.split_whitespace().map(String::from).collect();
+    }
+    let adblock_dir = data_dir("SPLASH_ADBLOCK_DIR", "adblock");
+    let adblock_cache = std::env::var_os("SPLASH_CACHE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| glib::user_cache_dir().join("splash-browser"))
+        .join("adblock");
+    config.adblock = match splash_adblock::Blocker::load_dir_cached(&adblock_dir, &adblock_cache) {
+        Ok(Some(blocker)) => Some(blocker),
+        Ok(None) => {
+            log::info!("no filter lists in {}: content blocking off", adblock_dir.join("lists").display());
+            None
+        }
+        Err(e) => {
+            log::warn!("content blocking off: {e}");
+            None
+        }
+    };
+    config
+}

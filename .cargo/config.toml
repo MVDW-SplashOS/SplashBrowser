@@ -1,0 +1,5 @@
+# One CEF binary distribution for every build (cef-dll-sys would otherwise
+# download and unpack ~1.8 GB per profile). Missing -> cef-dll-sys downloads
+# it there. The version must match the `cef` crate in Cargo.toml.
+[env]
+CEF_PATH = { value = ".cef/158.0.7", relative = true }

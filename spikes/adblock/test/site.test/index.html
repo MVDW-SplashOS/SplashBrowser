@@ -1,0 +1,59 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>site.test</title>
+<script>
+  // First page script: the scriptlet must already have run.
+  window.seenFlag = window.pageFlag;
+  window.parsed = JSON.parse('{"adPlacements":[1],"playerAds":[2],"video":"ok"}');
+</script>
+<script src="http://ads.test/ad.js"></script>
+<script src="http://ads.test/allowed.js"></script>
+<script src="http://cdn.test/analytics.js" onerror="window.analyticsError = true"></script>
+</head><body>
+<div class="ad-banner" id="site">site ad</div>
+<div class="content" id="content">content</div>
+<div class="generic-ad" id="gclass">generic class</div>
+<div id="generic-id-ad">generic id</div>
+<div data-ad="1" id="gcomplex">generic complex</div>
+<img id="px" src="http://tracker.test/pixel.gif">
+<iframe id="adframe" src="http://ads.test/frame.html"></iframe>
+<iframe id="sub" src="/sub.html"></iframe>
+<script>
+  let subFlag = null, adFrameLoaded = false;
+  addEventListener('message', (e) => {
+    if (e.data && e.data.sub !== undefined) subFlag = e.data.sub;
+    if (e.data && e.data.adFrame) adFrameLoaded = true;
+  });
+  setTimeout(() => {
+    const d = document.createElement('div');
+    d.className = 'generic-late-ad'; d.id = 'late';
+    document.body.appendChild(d);
+  }, 200);
+  const hidden = (id) => getComputedStyle(document.getElementById(id)).display === 'none';
+  setTimeout(async () => {
+    let xhrBlocked = false;
+    try { await fetch('http://tracker.test/collect'); } catch (e) { xhrBlocked = true; }
+    let removeparam = false;
+    try { removeparam = (await (await fetch('/echo?utm_source=x&keep=1')).text()) === 'keep=1'; } catch (e) {}
+    const r = {
+      scriptletBeforePage: window.seenFlag === true,
+      jsonPruned: !('adPlacements' in window.parsed) && !('playerAds' in window.parsed) && window.parsed.video === 'ok',
+      untrustedRefused: window.trustedFlag === undefined,
+      adScript: !!window.adLoaded,
+      allowedScript: !!window.allowedLoaded,
+      analyticsStubbed: !window.analyticsLoaded && !window.analyticsError,
+      analyticsDebug: { loaded: !!window.analyticsLoaded, error: !!window.analyticsError },
+      pixel: document.getElementById('px').naturalWidth > 0,
+      xhrBlocked, removeparam,
+      adFrameBlocked: !adFrameLoaded,
+      subframeScriptlet: subFlag === true,
+      siteHidden: hidden('site'),
+      contentVisible: !hidden('content'),
+      genericClass: hidden('gclass'),
+      genericId: hidden('generic-id-ad'),
+      genericComplex: hidden('gcomplex'),
+      genericDynamic: hidden('late'),
+    };
+    console.log('SPLASH_RESULT ' + JSON.stringify(r));
+  }, 1500);
+</script>
+</body></html>

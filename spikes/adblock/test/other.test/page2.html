@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>other.test</title>
+<script>window.seenFlag = window.pageFlag;</script>
+</head><body>
+<div class="promo" id="promo">promo</div>
+<div class="ad-banner" id="site">not an ad here</div>
+<script>
+  const hidden = (id) => getComputedStyle(document.getElementById(id)).display === 'none';
+  setTimeout(() => console.log('SPLASH_RESULT ' + JSON.stringify({
+    promoHidden: hidden('promo'),
+    siteRuleLeak: hidden('site'),
+    scriptletLeak: window.seenFlag !== undefined,
+  })), 800);
+</script>
+</body></html>

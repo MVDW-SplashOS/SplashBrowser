@@ -1,0 +1,182 @@
+//! Process-wide CEF state: subprocess dispatch, initialization, the message
+//! pump, and the data every browser and renderer shares.
+//!
+//! Every Chromium subprocess re-executes our binary, so `run_subprocess` must
+//! be the first thing `main` does, before GTK initializes.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+use cef::*;
+
+/// How the engine runs. Paths belong to the caller (the app decides where
+/// profiles live).
+pub struct Config {
+    /// Profile data: cookies, cache, local storage.
+    pub cache_dir: PathBuf,
+    /// Content blocking; `None` disables it.
+    pub adblock: Option<splash_adblock::Blocker>,
+    /// Ozone platform; `wayland` in a session, `headless` for tests.
+    pub ozone: String,
+    /// Extra Chromium switches (`name` or `name=value`, no dashes).
+    pub switches: Vec<String>,
+    /// Disables Chromium's sandbox (debugging only).
+    pub no_sandbox: bool,
+}
+
+impl Config {
+    pub fn new(cache_dir: PathBuf) -> Self {
+        Self { cache_dir, adblock: None, ozone: "wayland".into(), switches: Vec::new(), no_sandbox: false }
+    }
+}
+
+/// Browser-process data read from CEF callbacks on any thread.
+pub(crate) struct Shared {
+    pub adblock: Option<splash_adblock::Blocker>,
+    ozone: String,
+    switches: Vec<String>,
+}
+
+static SHARED: OnceLock<Shared> = OnceLock::new();
+
+pub(crate) fn shared() -> Option<&'static Shared> {
+    SHARED.get()
+}
+
+thread_local! {
+    static CONTEXT_READY: Cell<bool> = const { Cell::new(false) };
+    static ON_READY: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` on the UI thread once the CEF context exists (now if it does).
+pub(crate) fn when_ready(f: impl FnOnce() + 'static) {
+    if CONTEXT_READY.get() {
+        f();
+    } else {
+        ON_READY.with_borrow_mut(|v| v.push(Box::new(f)));
+    }
+}
+
+fn context_initialized() {
+    CONTEXT_READY.set(true);
+    for f in ON_READY.with_borrow_mut(std::mem::take) {
+        f();
+    }
+}
+
+fn args() -> args::Args {
+    let _ = api_hash(sys::CEF_API_VERSION_LAST, 0);
+    args::Args::new()
+}
+
+/// If this process is a Chromium subprocess (renderer, GPU, utility…), runs
+/// it and returns its exit code. Returns `None` in the browser process.
+pub fn run_subprocess() -> Option<i32> {
+    let args = args();
+    let cmd = args.as_cmd_line()?;
+    if cmd.has_switch(Some(&"type".into())) != 1 {
+        return None;
+    }
+    let mut app = SplashApp::new();
+    Some(execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut()))
+}
+
+/// The running engine. Create one, before any [`crate::WebView`], after GTK
+/// is initialized; call [`Runtime::shutdown`] after every WebView is closed.
+pub struct Runtime {
+    _private: (),
+}
+
+impl Runtime {
+    pub fn start(config: Config) -> Result<Runtime, String> {
+        if let Some(blocker) = &config.adblock {
+            log::info!("adblock: {}", blocker.summary());
+        }
+        let shared = Shared { adblock: config.adblock, ozone: config.ozone, switches: config.switches };
+        SHARED.set(shared).map_err(|_| "engine already started")?;
+
+        let args = args();
+        let mut app = SplashApp::new();
+        // Returns at once in the browser process; CEF requires the call.
+        execute_process(Some(args.as_main_args()), Some(&mut app), std::ptr::null_mut());
+
+        let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+        let settings = Settings {
+            windowless_rendering_enabled: true as _,
+            external_message_pump: true as _,
+            no_sandbox: config.no_sandbox as _,
+            browser_subprocess_path: exe.to_string_lossy().as_ref().into(),
+            root_cache_path: config.cache_dir.to_string_lossy().as_ref().into(),
+            cache_path: config.cache_dir.join("Default").to_string_lossy().as_ref().into(),
+            log_severity: LogSeverity::from(sys::cef_log_severity_t::LOGSEVERITY_WARNING),
+            ..Default::default()
+        };
+        if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1 {
+            return Err("CefInitialize failed".into());
+        }
+        crate::pump::start();
+        Ok(Runtime { _private: () })
+    }
+
+    pub fn shutdown(self) {
+        crate::pump::stop();
+        cef::shutdown();
+    }
+}
+
+wrap_app! {
+    struct SplashApp {}
+
+    impl App {
+        fn on_before_command_line_processing(
+            &self,
+            process_type: Option<&CefStringUtf16>,
+            command_line: Option<&mut CommandLine>,
+        ) {
+            let Some(command_line) = command_line else { return };
+            // Only the browser process decides; subprocesses inherit.
+            if process_type.is_some_and(|t| !t.to_string().is_empty()) {
+                return;
+            }
+            let Some(shared) = shared() else { return };
+            let switch = |name: &str, value: Option<&str>| match value {
+                Some(v) => command_line.append_switch_with_value(Some(&name.into()), Some(&v.into())),
+                None => command_line.append_switch(Some(&name.into())),
+            };
+            switch("ozone-platform", Some(&shared.ozone));
+            switch("no-startup-window", None);
+            switch("noerrdialogs", None);
+            switch("use-mock-keychain", None);
+            for s in &shared.switches {
+                let s = s.trim_start_matches('-');
+                match s.split_once('=') {
+                    Some((name, value)) => switch(name, Some(value)),
+                    None => switch(s, None),
+                }
+            }
+        }
+
+        fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
+            Some(SplashBrowserProcessHandler::new())
+        }
+
+        fn render_process_handler(&self) -> Option<RenderProcessHandler> {
+            Some(crate::adblock::render_process_handler())
+        }
+    }
+}
+
+wrap_browser_process_handler! {
+    struct SplashBrowserProcessHandler {}
+
+    impl BrowserProcessHandler {
+        fn on_context_initialized(&self) {
+            context_initialized();
+        }
+
+        fn on_schedule_message_pump_work(&self, delay_ms: i64) {
+            crate::pump::request(delay_ms);
+        }
+    }
+}

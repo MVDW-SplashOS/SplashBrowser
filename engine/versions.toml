@@ -1,0 +1,30 @@
+# The engine's pinned inputs. The version-bump workflow rewrites this file;
+# everything else follows from it. All four must share one Chromium milestone
+# (spike 2: never forward-port ungoogled across milestones).
+
+[chromium]
+version = "158.0.8127.108"
+
+[cef]
+# CEF release branch and version for this Chromium (cef-rs crate below).
+branch = "8127"
+version = "158.0.7"
+# cef-rs bindings; must match `cef` in Cargo.toml and CEF_PATH in .cargo/config.toml.
+crate = "158.1.1"
+
+[ungoogled]
+# Tag of ungoogled-chromium for the same milestone. Its Chromium patch level
+# may lag (1 hunk of drift at .88 vs .108, see spikes/patch-stack).
+tag = "158.0.8127.88-1"
+# Dropped: Views-only, or the same change CEF already makes.
+drop = [
+    "extra/ungoogled-chromium/add-flag-to-show-avatar-button.patch",
+    "extra/ungoogled-chromium/add-flag-for-incognito-themes.patch",
+    # Brave's farbling replaces these (spikes/farbling).
+    "extra/bromite/fingerprinting-flags-client-rects-and-measuretext.patch",
+    "extra/bromite/flag-fingerprinting-canvas-image-data-noise.patch",
+]
+
+[brave]
+# brave-core release built on the same Chromium.
+tag = "v1.100.62"

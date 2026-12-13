@@ -1,0 +1,647 @@
+//! `WebView`: one CEF browser shown as a GTK widget.
+//!
+//! Internal tree (the widget uses a BinLayout):
+//!   SplashWebView
+//!     GtkOverlay
+//!       GtkGraphicsOffload > GtkPicture   page frames (dmabuf or CPU)
+//!       GtkFixed > GtkPicture             popups such as <select> lists
+//!
+//! The CEF UI thread is the GTK main thread (see pump.rs), so CEF callbacks
+//! update the widget directly through the crate-private methods below.
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
+use gtk::glib::subclass::Signal;
+use gtk::glib::translate::{FromGlib, IntoGlib};
+use gtk::prelude::*;
+use gtk::subclass::prelude::*;
+use gtk::{gdk, glib};
+
+use crate::egl::{Blitter, InPlane};
+use crate::frames::{self, Stats};
+use crate::keys;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub(crate) enum FrameMode {
+    #[default]
+    Cpu,
+    Dmabuf,
+}
+
+mod imp {
+    use super::*;
+
+    #[derive(Default, glib::Properties)]
+    #[properties(wrapper_type = super::WebView)]
+    pub struct WebView {
+        /// The main frame's URL.
+        #[property(get)]
+        pub(super) uri: RefCell<String>,
+        #[property(get)]
+        pub(super) title: RefCell<String>,
+        #[property(get)]
+        pub(super) is_loading: Cell<bool>,
+        #[property(get)]
+        pub(super) can_go_back: Cell<bool>,
+        #[property(get)]
+        pub(super) can_go_forward: Cell<bool>,
+
+        pub(super) browser: RefCell<Option<cef::Browser>>,
+        pub(super) creating: Cell<bool>,
+        pub(super) pending_uri: RefCell<Option<String>>,
+        pub(super) close_requested: Cell<bool>,
+        pub(super) closed: Cell<bool>,
+
+        pub(super) size: Cell<(i32, i32)>,
+        pub(super) scale: Cell<f64>,
+        /// Last pointer position; scroll events carry none.
+        pub(super) pointer: Cell<(f64, f64)>,
+
+        pub(super) overlay: OnceCell<gtk::Overlay>,
+        pub(super) picture: OnceCell<gtk::Picture>,
+        pub(super) popup_layer: OnceCell<gtk::Fixed>,
+        pub(super) popup: OnceCell<gtk::Picture>,
+
+        pub(super) mode: Cell<FrameMode>,
+        pub(super) blitter: RefCell<Option<Blitter>>,
+        pub(super) planes: RefCell<Vec<InPlane>>,
+        pub(super) cpu_stats: RefCell<Stats>,
+        pub(super) dmabuf_stats: RefCell<Stats>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for WebView {
+        const NAME: &'static str = "SplashWebView";
+        type Type = super::WebView;
+        type ParentType = gtk::Widget;
+
+        fn class_init(klass: &mut Self::Class) {
+            klass.set_layout_manager_type::<gtk::BinLayout>();
+            klass.set_css_name("webview");
+        }
+    }
+
+    #[glib::derived_properties]
+    impl ObjectImpl for WebView {
+        fn signals() -> &'static [Signal] {
+            static SIGNALS: OnceLock<Vec<Signal>> = OnceLock::new();
+            SIGNALS.get_or_init(|| {
+                vec![
+                    // A page asked for a new window (target=_blank, window.open).
+                    Signal::builder("new-tab-requested").param_types([String::static_type()]).build(),
+                    // The browser is gone; the widget can be dropped.
+                    Signal::builder("closed").build(),
+                ]
+            })
+        }
+
+        fn constructed(&self) {
+            self.parent_constructed();
+            let obj = self.obj();
+            obj.set_focusable(true);
+            obj.set_focus_on_click(true);
+            obj.set_hexpand(true);
+            obj.set_vexpand(true);
+
+            let picture = gtk::Picture::builder()
+                .can_shrink(true)
+                .content_fit(gtk::ContentFit::Fill)
+                .hexpand(true)
+                .vexpand(true)
+                .build();
+            let offload = gtk::GraphicsOffload::new(Some(&picture));
+            offload.set_black_background(true);
+            let popup =
+                gtk::Picture::builder().can_shrink(true).content_fit(gtk::ContentFit::Fill).visible(false).build();
+            let popup_layer = gtk::Fixed::new();
+            popup_layer.put(&popup, 0.0, 0.0);
+            popup_layer.set_can_target(false);
+            let overlay = gtk::Overlay::builder().child(&offload).build();
+            overlay.add_overlay(&popup_layer);
+            overlay.set_parent(&*obj);
+
+            let _ = self.overlay.set(overlay);
+            let _ = self.picture.set(picture);
+            let _ = self.popup_layer.set(popup_layer);
+            let _ = self.popup.set(popup);
+            self.size.set((1, 1));
+            self.scale.set(1.0);
+            *self.cpu_stats.borrow_mut() = Stats::new("cpu frames");
+            *self.dmabuf_stats.borrow_mut() = Stats::new("dmabuf frames");
+            obj.choose_frame_mode();
+            obj.connect_input();
+            obj.track_size();
+        }
+
+        fn dispose(&self) {
+            if let Some(host) = self.obj().host() {
+                host.close_browser(1);
+            }
+            if let Some(overlay) = self.overlay.get() {
+                overlay.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for WebView {}
+}
+
+glib::wrapper! {
+    pub struct WebView(ObjectSubclass<imp::WebView>)
+        @extends gtk::Widget,
+        @implements gtk::Accessible, gtk::Buildable, gtk::ConstraintTarget;
+}
+
+impl Default for WebView {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl WebView {
+    pub fn new() -> Self {
+        glib::Object::new()
+    }
+
+    // ---- public API ------------------------------------------------------
+
+    pub fn load_uri(&self, uri: &str) {
+        let imp = self.imp();
+        if imp.closed.get() || imp.close_requested.get() {
+            return;
+        }
+        let frame = imp.browser.borrow().as_ref().and_then(|b| b.main_frame());
+        match frame {
+            Some(frame) => frame.load_url(Some(&uri.into())),
+            None => {
+                *imp.pending_uri.borrow_mut() = Some(uri.to_owned());
+                self.ensure_browser();
+            }
+        }
+    }
+
+    pub fn go_back(&self) {
+        if let Some(b) = self.imp().browser.borrow().as_ref() {
+            b.go_back();
+        }
+    }
+
+    pub fn go_forward(&self) {
+        if let Some(b) = self.imp().browser.borrow().as_ref() {
+            b.go_forward();
+        }
+    }
+
+    pub fn reload(&self) {
+        if let Some(b) = self.imp().browser.borrow().as_ref() {
+            b.reload();
+        }
+    }
+
+    pub fn stop_loading(&self) {
+        if let Some(b) = self.imp().browser.borrow().as_ref() {
+            b.stop_load();
+        }
+    }
+
+    /// Closes the page. `closed` is emitted once the browser is gone
+    /// (immediately if it never started).
+    pub fn close(&self) {
+        let imp = self.imp();
+        if imp.closed.get() || imp.close_requested.replace(true) {
+            return;
+        }
+        match self.host() {
+            Some(host) => host.close_browser(1),
+            None if imp.creating.get() => {} // closed in attach_browser
+            None => self.browser_closed(),
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.imp().closed.get()
+    }
+
+    pub fn connect_new_tab_requested<F: Fn(&Self, &str) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("new-tab-requested", false, move |values| {
+            let view = values[0].get::<Self>().expect("WebView");
+            let uri = values[1].get::<String>().expect("uri");
+            f(&view, &uri);
+            None
+        })
+    }
+
+    pub fn connect_closed<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("closed", false, move |values| {
+            f(&values[0].get::<Self>().expect("WebView"));
+            None
+        })
+    }
+
+    // ---- browser lifecycle (crate) ----------------------------------------
+
+    fn host(&self) -> Option<cef::BrowserHost> {
+        self.imp().browser.borrow().as_ref().and_then(|b| b.host())
+    }
+
+    pub(crate) fn cef_host(&self) -> Option<cef::BrowserHost> {
+        self.host()
+    }
+
+    pub(crate) fn cef_browser(&self) -> Option<cef::Browser> {
+        self.imp().browser.borrow().clone()
+    }
+
+    fn ensure_browser(&self) {
+        let imp = self.imp();
+        if imp.browser.borrow().is_some() || imp.creating.replace(true) {
+            return;
+        }
+        let weak = self.downgrade();
+        crate::runtime::when_ready(move || {
+            if let Some(view) = weak.upgrade() {
+                let uri = view.imp().pending_uri.take().unwrap_or_else(|| "about:blank".into());
+                crate::client::create_browser(&view, &uri);
+            }
+        });
+    }
+
+    pub(crate) fn dmabuf_mode(&self) -> bool {
+        self.imp().mode.get() == FrameMode::Dmabuf
+    }
+
+    /// Drive CEF's frame production from the GDK frame clock (vsync).
+    /// SPLASH_BEGIN_FRAME=cef lets CEF time frames itself.
+    pub(crate) fn external_begin_frame(&self) -> bool {
+        std::env::var("SPLASH_BEGIN_FRAME").map_or(true, |v| v != "cef")
+    }
+
+    pub(crate) fn logical_size(&self) -> (i32, i32) {
+        self.imp().size.get()
+    }
+
+    pub(crate) fn scale(&self) -> f64 {
+        self.imp().scale.get()
+    }
+
+    pub(crate) fn attach_browser(&self, browser: cef::Browser) {
+        let imp = self.imp();
+        imp.creating.set(false);
+        log::debug!("browser {} created, frame mode {:?}", browser.identifier(), imp.mode.get());
+        *imp.browser.borrow_mut() = Some(browser);
+        let Some(host) = self.host() else { return };
+        if imp.close_requested.get() {
+            host.close_browser(1);
+            return;
+        }
+        host.was_resized();
+        if self.has_focus() {
+            host.set_focus(1);
+        }
+        if let Some(uri) = imp.pending_uri.take() {
+            self.load_uri(&uri);
+        }
+    }
+
+    pub(crate) fn browser_closed(&self) {
+        let imp = self.imp();
+        imp.browser.borrow_mut().take();
+        imp.creating.set(false);
+        if !imp.closed.replace(true) {
+            imp.blitter.borrow_mut().take();
+            if let Some(p) = imp.picture.get() {
+                p.set_paintable(None::<&gdk::Paintable>);
+            }
+            self.emit_by_name::<()>("closed", &[]);
+        }
+    }
+
+    pub(crate) fn request_new_tab(&self, uri: &str) {
+        self.emit_by_name::<()>("new-tab-requested", &[&uri.to_owned()]);
+    }
+
+    // ---- state from CEF (crate) -------------------------------------------
+
+    pub(crate) fn set_uri(&self, uri: &str) {
+        if *self.imp().uri.borrow() != uri {
+            self.imp().uri.replace(uri.to_owned());
+            self.notify_uri();
+        }
+    }
+
+    pub(crate) fn set_title(&self, title: &str) {
+        if *self.imp().title.borrow() != title {
+            self.imp().title.replace(title.to_owned());
+            self.notify_title();
+        }
+    }
+
+    pub(crate) fn set_loading_state(&self, loading: bool, back: bool, forward: bool) {
+        let imp = self.imp();
+        if imp.is_loading.replace(loading) != loading {
+            self.notify_is_loading();
+        }
+        if imp.can_go_back.replace(back) != back {
+            self.notify_can_go_back();
+        }
+        if imp.can_go_forward.replace(forward) != forward {
+            self.notify_can_go_forward();
+        }
+    }
+
+    pub(crate) fn set_page_cursor(&self, name: &str) {
+        self.set_cursor_from_name(Some(name));
+    }
+
+    pub(crate) fn popup_show(&self, show: bool) {
+        let popup = self.imp().popup.get().unwrap();
+        popup.set_visible(show);
+        if !show {
+            popup.set_paintable(None::<&gdk::Paintable>);
+        }
+    }
+
+    pub(crate) fn popup_move(&self, x: i32, y: i32, w: i32, h: i32) {
+        let imp = self.imp();
+        let popup = imp.popup.get().unwrap();
+        imp.popup_layer.get().unwrap().move_(popup, x as f64, y as f64);
+        popup.set_size_request(w, h);
+    }
+
+    fn show_texture(&self, popup: bool, texture: &gdk::Texture) {
+        let imp = self.imp();
+        let target = if popup { imp.popup.get() } else { imp.picture.get() };
+        target.unwrap().set_paintable(Some(texture));
+    }
+
+    pub(crate) fn on_cpu_frame(&self, popup: bool, pixels: &[u8], width: i32, height: i32) {
+        let start = Instant::now();
+        let texture = frames::cpu_texture(pixels, width, height);
+        self.show_texture(popup, &texture);
+        self.imp().cpu_stats.borrow_mut().frame(start.elapsed());
+    }
+
+    pub(crate) fn on_dmabuf_frame(&self, popup: bool, info: &cef::AcceleratedPaintInfo) {
+        let imp = self.imp();
+        let start = Instant::now();
+        let mut planes = imp.planes.borrow_mut();
+        let frame = frames::cef_frame(info, &mut planes);
+        if imp.dmabuf_stats.borrow().total == 0 {
+            log::info!("first dmabuf frame from CEF: {frame:?}");
+        }
+        let mut blitter = imp.blitter.borrow_mut();
+        let Some(blitter) = blitter.as_mut() else { return };
+        match blitter.copy(&WidgetExt::display(self), &frame) {
+            Ok(Some((texture, _))) => {
+                self.show_texture(popup, &texture);
+                imp.dmabuf_stats.borrow_mut().frame(start.elapsed());
+            }
+            Ok(None) => imp.dmabuf_stats.borrow_mut().dropped(),
+            Err(e) => log::warn!("dmabuf frame failed: {e}"),
+        }
+    }
+
+    // ---- setup -------------------------------------------------------------
+
+    /// SPLASH_FRAMES=cpu forces CPU frames. Otherwise CEF is asked for shared
+    /// textures; when its GPU process cannot share buffers it falls back to
+    /// OnPaint by itself, and both callbacks are handled.
+    fn choose_frame_mode(&self) {
+        let imp = self.imp();
+        if std::env::var("SPLASH_FRAMES").is_ok_and(|v| v == "cpu") {
+            imp.mode.set(FrameMode::Cpu);
+            return;
+        }
+        match Blitter::new(&WidgetExt::display(self)) {
+            Ok(blitter) => {
+                log::debug!("GL renderer for frame copies: {}", blitter.renderer);
+                imp.mode.set(FrameMode::Dmabuf);
+                *imp.blitter.borrow_mut() = Some(blitter);
+            }
+            Err(e) => {
+                log::info!("dmabuf frames unavailable ({e}), using CPU frames");
+                imp.mode.set(FrameMode::Cpu);
+            }
+        }
+    }
+
+    /// Once per GTK frame: asks CEF for a frame (external begin frame) and
+    /// passes on size and scale changes.
+    fn track_size(&self) {
+        let begin_frames = self.external_begin_frame();
+        self.add_tick_callback(move |view, _| {
+            let imp = view.imp();
+            let host = view.host();
+            if let (true, Some(host)) = (begin_frames, &host) {
+                host.send_external_begin_frame();
+            }
+            let size = (view.width(), view.height());
+            let scale = view.native().and_then(|n| n.surface()).map_or(1.0, |s| s.scale());
+            if size.0 > 0 && size.1 > 0 && size != imp.size.get() {
+                imp.size.set(size);
+                if let Some(host) = &host {
+                    host.was_resized();
+                }
+            }
+            if (scale - imp.scale.get()).abs() > f64::EPSILON {
+                imp.scale.set(scale);
+                if let Some(host) = &host {
+                    host.notify_screen_info_changed();
+                    host.was_resized();
+                }
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    // ---- input -------------------------------------------------------------
+
+    fn mouse_event(&self, x: f64, y: f64, state: gdk::ModifierType) -> cef::MouseEvent {
+        cef::MouseEvent { x: x as i32, y: y as i32, modifiers: keys::modifiers(state) }
+    }
+
+    fn send_key(&self, kind: cef::sys::cef_key_event_type_t, vk: i32, native: u32, ch: u16, state: gdk::ModifierType) {
+        let Some(host) = self.host() else { return };
+        let event = cef::KeyEvent {
+            type_: cef::KeyEventType::from(kind),
+            modifiers: keys::modifiers(state),
+            windows_key_code: vk,
+            native_key_code: native as i32,
+            is_system_key: 0,
+            character: ch,
+            unmodified_character: ch,
+            focus_on_editable_field: 0,
+            ..Default::default()
+        };
+        host.send_key_event(Some(&event));
+    }
+
+    /// One key press as cefclient's GTK port sends it: RAWKEYDOWN, then CHAR.
+    fn key_press(&self, keyval: gdk::Key, keycode: u32, state: gdk::ModifierType) {
+        use cef::sys::cef_key_event_type_t as K;
+        let vk = self.windows_key_code(keyval, keycode);
+        self.send_key(K::KEYEVENT_RAWKEYDOWN, vk, keycode, 0, state);
+        let ch = keys::character(keyval);
+        let shortcut = state.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::ALT_MASK);
+        if ch != 0 && !shortcut {
+            self.send_key(K::KEYEVENT_CHAR, ch as i32, keycode, ch, state);
+        }
+    }
+
+    fn key_release(&self, keyval: gdk::Key, keycode: u32, state: gdk::ModifierType) {
+        let vk = self.windows_key_code(keyval, keycode);
+        self.send_key(cef::sys::cef_key_event_type_t::KEYEVENT_KEYUP, vk, keycode, 0, state);
+    }
+
+    fn windows_key_code(&self, keyval: gdk::Key, keycode: u32) -> i32 {
+        // Prefer the unshifted keysym of the layout's first group, so that
+        // Shift+1 is still VK_1.
+        let base = WidgetExt::display(self)
+            .translate_key(keycode, gdk::ModifierType::empty(), 0)
+            .map(|(key, ..)| key)
+            .unwrap_or(keyval);
+        match keys::windows_key_code(base.into_glib()) {
+            0 => keys::windows_key_code(keyval.to_lower().into_glib()),
+            vk => vk,
+        }
+    }
+
+    /// Types `text` through the same path real key events take (tests).
+    #[doc(hidden)]
+    pub fn simulate_typing(&self, text: &str) {
+        for c in text.chars() {
+            // SAFETY: any u32 is a valid (possibly unknown) keysym.
+            let keyval = unsafe { gdk::Key::from_glib(gdk::unicode_to_keyval(c as u32)) };
+            self.key_press(keyval, 0, gdk::ModifierType::empty());
+            self.key_release(keyval, 0, gdk::ModifierType::empty());
+        }
+    }
+
+    /// Left click at widget coordinates (tests).
+    #[doc(hidden)]
+    pub fn simulate_click(&self, x: f64, y: f64) {
+        let Some(host) = self.host() else { return };
+        let left = cef::MouseButtonType::from(cef::sys::cef_mouse_button_type_t::MBT_LEFT);
+        let ev = self.mouse_event(x, y, gdk::ModifierType::empty());
+        host.send_mouse_move_event(Some(&ev), 0);
+        host.send_mouse_click_event(Some(&ev), left, 0, 1);
+        host.send_mouse_click_event(Some(&ev), left, 1, 1);
+    }
+
+    fn connect_input(&self) {
+        let motion = gtk::EventControllerMotion::new();
+        motion.connect_motion(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |c, x, y| {
+                view.imp().pointer.set((x, y));
+                if let Some(host) = view.host() {
+                    host.send_mouse_move_event(Some(&view.mouse_event(x, y, c.current_event_state())), 0);
+                }
+            }
+        ));
+        motion.connect_leave(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |c| {
+                if let Some(host) = view.host() {
+                    host.send_mouse_move_event(Some(&view.mouse_event(-1.0, -1.0, c.current_event_state())), 1);
+                }
+            }
+        ));
+        self.add_controller(motion);
+
+        let click = gtk::GestureClick::builder().button(0).build();
+        fn send_click(view: &WebView, g: &gtk::GestureClick, n: i32, x: f64, y: f64, up: bool) {
+            use cef::sys::cef_mouse_button_type_t as B;
+            let button = match g.current_button() {
+                2 => B::MBT_MIDDLE,
+                3 => B::MBT_RIGHT,
+                _ => B::MBT_LEFT,
+            };
+            if let Some(host) = view.host() {
+                let ev = view.mouse_event(x, y, g.current_event_state());
+                host.send_mouse_click_event(Some(&ev), cef::MouseButtonType::from(button), up as i32, n.clamp(1, 3));
+            }
+        }
+        click.connect_pressed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |g, n, x, y| {
+                view.grab_focus();
+                send_click(&view, g, n, x, y, false);
+            }
+        ));
+        click.connect_released(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |g, n, x, y| {
+                send_click(&view, g, n, x, y, true);
+            }
+        ));
+        self.add_controller(click);
+
+        let scroll = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::BOTH_AXES);
+        scroll.connect_scroll(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |c, dx, dy| {
+                let Some(host) = view.host() else { return glib::Propagation::Proceed };
+                // Wheel clicks become 100px steps, like Chromium on Linux;
+                // touchpads already report pixels. Positive deltas scroll up/left.
+                let step = if c.unit() == gdk::ScrollUnit::Wheel { 100.0 } else { 1.0 };
+                let (x, y) = view.imp().pointer.get();
+                let ev = view.mouse_event(x, y, c.current_event_state());
+                host.send_mouse_wheel_event(Some(&ev), (-dx * step) as i32, (-dy * step) as i32);
+                glib::Propagation::Stop
+            }
+        ));
+        self.add_controller(scroll);
+
+        let key = gtk::EventControllerKey::new();
+        key.connect_key_pressed(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            #[upgrade_or]
+            glib::Propagation::Proceed,
+            move |_, keyval, keycode, state| {
+                view.key_press(keyval, keycode, state);
+                glib::Propagation::Stop
+            }
+        ));
+        key.connect_key_released(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_, keyval, keycode, state| {
+                view.key_release(keyval, keycode, state);
+            }
+        ));
+        self.add_controller(key);
+
+        let focus = gtk::EventControllerFocus::new();
+        focus.connect_enter(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| {
+                if let Some(h) = view.host() {
+                    h.set_focus(1);
+                }
+            }
+        ));
+        focus.connect_leave(glib::clone!(
+            #[weak(rename_to = view)]
+            self,
+            move |_| {
+                if let Some(h) = view.host() {
+                    h.set_focus(0);
+                }
+            }
+        ));
+        self.add_controller(focus);
+    }
+}

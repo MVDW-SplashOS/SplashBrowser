@@ -1,0 +1,40 @@
+//! SplashBrowser's web engine: Chromium (through CEF, windowless) behind a
+//! GTK4 widget. This is the only crate that touches CEF; the UI sees
+//! [`WebView`], [`Runtime`] and [`Config`].
+//!
+//! ```no_run
+//! // Chromium subprocesses re-execute this binary: dispatch them first.
+//! if let Some(code) = splash_engine::run_subprocess() {
+//!     std::process::exit(code);
+//! }
+//! gtk::init().unwrap();
+//! let config = splash_engine::Config::new("/tmp/profile".into());
+//! let runtime = splash_engine::Runtime::start(config).unwrap();
+//! let view = splash_engine::WebView::new();
+//! view.load_uri("https://example.com/");
+//! // ... put `view` in a window, run the main loop, close every view ...
+//! runtime.shutdown();
+//! ```
+//!
+//! Debug knobs (environment): `SPLASH_FRAMES=cpu` (no dmabuf),
+//! `SPLASH_BEGIN_FRAME=cef` (CEF times frames), `SPLASH_SYNC=flush`.
+
+mod adblock;
+mod client;
+mod downloads;
+mod egl;
+mod frames;
+mod keys;
+mod pump;
+mod runtime;
+mod selftest;
+mod webview;
+
+pub use adblock::set_content_blocking;
+pub use downloads::{
+    DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
+    set_download_observer,
+};
+pub use runtime::{Config, Runtime, run_subprocess};
+pub use selftest::run as selftest_dmabuf;
+pub use webview::WebView;

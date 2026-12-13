@@ -1,0 +1,6 @@
+# Spikes share the repository's target dir and CEF distribution.
+[build]
+target-dir = "../../target"
+
+[env]
+CEF_PATH = { value = "../../.cef/158.0.7", relative = true }
