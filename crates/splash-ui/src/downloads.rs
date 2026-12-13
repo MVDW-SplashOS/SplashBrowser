@@ -4,9 +4,9 @@
 //! browser does the downloading of ordinary files itself and reports the
 //! progress (Track, Progress), and stops when Downloads sends Cancel.
 //!
-//! Torrents are Downloads' too: a magnet link a page goes to, and a
-//! .torrent file the browser fetched (into its cache, with the page's
-//! cookies), open in Downloads' New Download.
+//! Torrents and Usenet are Downloads' too: a magnet link a page goes to,
+//! and a .torrent or .nzb file the browser fetched (into its cache, with
+//! the page's cookies), open in Downloads' New Download.
 //!
 //! Without Downloads (not installed, or not answering) files go to the
 //! Downloads folder and pages can still be saved; videos cannot.
@@ -52,7 +52,7 @@ struct Tracked {
     /// the newest progress not yet sent (Track not answered, or throttled)
     pending: HashMap<u32, DownloadProgress>,
     last_sent: HashMap<u32, Instant>,
-    /// .torrent files being fetched for Downloads
+    /// .torrent and .nzb files being fetched for Downloads
     torrents: HashMap<u32, PathBuf>,
 }
 
@@ -139,7 +139,7 @@ pub fn open_in_downloads(address: &str) {
         move |r| {
             let Err(e) = r else { return };
             log::warn!("cannot open in Downloads: {e}");
-            // a .torrent file then goes where downloads go, for another app
+            // a .torrent or .nzb file then goes where downloads go, for another app
             if let Some(path) = local {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let _ = std::fs::rename(&path, free_path(&downloads_dir(), &name));
@@ -148,12 +148,16 @@ pub fn open_in_downloads(address: &str) {
     );
 }
 
-/// Is this download a .torrent file?
-pub fn is_torrent(name: &str, mime: &str) -> bool {
-    mime.eq_ignore_ascii_case("application/x-bittorrent") || name.to_ascii_lowercase().ends_with(".torrent")
+/// Is this download for Downloads to open: a .torrent or .nzb file?
+pub fn opens_in_downloads(name: &str, mime: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let mime = mime.to_ascii_lowercase();
+    matches!(mime.as_str(), "application/x-bittorrent" | "application/x-nzb")
+        || name.ends_with(".torrent")
+        || name.ends_with(".nzb")
 }
 
-/// Fetch a .torrent into the cache, then let Downloads ask what to do.
+/// Fetch a .torrent or .nzb into the cache, then let Downloads ask what to do.
 fn start_torrent(request: DownloadRequest, name: &str) {
     let dir = glib::user_cache_dir().join("splash-browser/torrents");
     let _ = std::fs::create_dir_all(&dir);
@@ -230,7 +234,7 @@ pub fn with_extension(path: &Path, ext: &str, known: &[String]) -> PathBuf {
 
 fn on_download(view: Option<&WebView>, request: DownloadRequest) {
     let name = if request.suggested_name.is_empty() { "download".to_string() } else { request.suggested_name.clone() };
-    if is_torrent(&name, &request.mime) && bus().is_some() {
+    if opens_in_downloads(&name, &request.mime) && bus().is_some() {
         return start_torrent(request, &name);
     }
     let args = (request.url.as_str(), request.page_url.as_str(), name.as_str(), request.mime.as_str()).to_variant();
@@ -533,10 +537,11 @@ mod tests {
     }
 
     #[test]
-    fn torrents() {
-        assert!(is_torrent("Debian.TORRENT", ""));
-        assert!(is_torrent("download", "application/x-bittorrent"));
-        assert!(!is_torrent("a.zip", "application/zip"));
+    fn for_downloads() {
+        assert!(opens_in_downloads("Debian.TORRENT", ""));
+        assert!(opens_in_downloads("download", "application/x-bittorrent"));
+        assert!(!opens_in_downloads("a.zip", "application/zip"));
+        assert!(opens_in_downloads("Show{{pw}}.NZB", "") && opens_in_downloads("get", "application/x-nzb"));
     }
 
     #[test]

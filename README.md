@@ -67,9 +67,9 @@ sites (Downloads fetches them with yt-dlp), *Web Page, Single File* (MHTML,
 from DevTools' `Page.captureSnapshot`), *Web Page, HTML Only*, or the *File*
 when the address is a file. `Ctrl+Shift+Y` shows the Downloads window.
 
-Torrents are Downloads' too: a link to a `magnet:` address opens it in
+Torrents and Usenet are Downloads' too: a link to a `magnet:` address opens it in
 Downloads' New Download (the engine stops the navigation, see
-`set_scheme_handler`), and a `.torrent` file is fetched into the browser's
+`set_scheme_handler`), and a `.torrent` or `.nzb` file is fetched into the browser's
 cache (with the page's cookies) and opened there the same way.
 
 Without Downloads, files go to the Downloads folder and pages can still be
