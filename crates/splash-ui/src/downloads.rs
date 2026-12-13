@@ -4,6 +4,10 @@
 //! browser does the downloading of ordinary files itself and reports the
 //! progress (Track, Progress), and stops when Downloads sends Cancel.
 //!
+//! Torrents are Downloads' too: a magnet link a page goes to, and a
+//! .torrent file the browser fetched (into its cache, with the page's
+//! cookies), open in Downloads' New Download.
+//!
 //! Without Downloads (not installed, or not answering) files go to the
 //! Downloads folder and pages can still be saved; videos cannot.
 //!
@@ -48,6 +52,8 @@ struct Tracked {
     /// the newest progress not yet sent (Track not answered, or throttled)
     pending: HashMap<u32, DownloadProgress>,
     last_sent: HashMap<u32, Instant>,
+    /// .torrent files being fetched for Downloads
+    torrents: HashMap<u32, PathBuf>,
 }
 
 thread_local! {
@@ -83,6 +89,11 @@ fn call(method: &str, args: glib::Variant, done: impl FnOnce(Result<glib::Varian
 pub fn install() {
     splash_engine::set_download_handler(|view, request| on_download(view.as_ref(), request));
     splash_engine::set_download_observer(on_progress);
+    splash_engine::set_scheme_handler(&["magnet"], |url| {
+        log::info!("magnet link: to Downloads");
+        open_in_downloads(url);
+        true
+    });
     if let Some(conn) = bus() {
         let id = conn.signal_subscribe(
             Some(NAME),
@@ -103,6 +114,53 @@ pub fn install() {
         );
         CANCEL_SUB.with_borrow_mut(|s| *s = Some(id));
     }
+}
+
+/// Open `address` (a magnet link, a file's path) in Downloads' New Download.
+pub fn open_in_downloads(address: &str) {
+    let uri = if address.starts_with('/') {
+        glib::filename_to_uri(address, None).map(|u| u.to_string()).unwrap_or_default()
+    } else {
+        address.to_string()
+    };
+    let Some(conn) = bus() else { return };
+    let args = (vec![uri], glib::VariantDict::new(None).end()).to_variant();
+    let local = address.starts_with('/').then(|| PathBuf::from(address));
+    conn.call(
+        Some(NAME),
+        PATH,
+        "org.freedesktop.Application",
+        "Open",
+        Some(&args),
+        None,
+        gio::DBusCallFlags::NONE,
+        30_000,
+        None::<&gio::Cancellable>,
+        move |r| {
+            let Err(e) = r else { return };
+            log::warn!("cannot open in Downloads: {e}");
+            // a .torrent file then goes where downloads go, for another app
+            if let Some(path) = local {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let _ = std::fs::rename(&path, free_path(&downloads_dir(), &name));
+            }
+        },
+    );
+}
+
+/// Is this download a .torrent file?
+pub fn is_torrent(name: &str, mime: &str) -> bool {
+    mime.eq_ignore_ascii_case("application/x-bittorrent") || name.to_ascii_lowercase().ends_with(".torrent")
+}
+
+/// Fetch a .torrent into the cache, then let Downloads ask what to do.
+fn start_torrent(request: DownloadRequest, name: &str) {
+    let dir = glib::user_cache_dir().join("splash-browser/torrents");
+    let _ = std::fs::create_dir_all(&dir);
+    let path = free_path(&dir, name);
+    log::info!("download {}: a torrent, for Downloads", request.id);
+    STATE.with_borrow_mut(|s| s.torrents.insert(request.id, path.clone()));
+    request.save_to(&path);
 }
 
 /// Show the Downloads window.
@@ -172,6 +230,9 @@ pub fn with_extension(path: &Path, ext: &str, known: &[String]) -> PathBuf {
 
 fn on_download(view: Option<&WebView>, request: DownloadRequest) {
     let name = if request.suggested_name.is_empty() { "download".to_string() } else { request.suggested_name.clone() };
+    if is_torrent(&name, &request.mime) && bus().is_some() {
+        return start_torrent(request, &name);
+    }
     let args = (request.url.as_str(), request.page_url.as_str(), name.as_str(), request.mime.as_str()).to_variant();
     let parent = view.and_then(|v| v.root()).and_downcast::<gtk::Window>();
     call("Plan", args, move |r| {
@@ -222,6 +283,16 @@ fn start(request: DownloadRequest, path: PathBuf) {
 }
 
 fn on_progress(p: &DownloadProgress) {
+    if let Some(path) = STATE.with_borrow(|s| s.torrents.get(&p.id).cloned()) {
+        if p.state != DownloadState::Running {
+            STATE.with_borrow_mut(|s| s.torrents.remove(&p.id));
+            match &p.state {
+                DownloadState::Done => open_in_downloads(&path.display().to_string()),
+                other => log::warn!("download {}: the torrent file: {other:?}", p.id),
+            }
+        }
+        return;
+    }
     let job = STATE.with_borrow_mut(|s| {
         if !s.jobs.contains_key(&p.id) {
             // one we started ourselves (WebView::download): known by its path
@@ -459,6 +530,13 @@ mod tests {
         std::fs::write(dir.join("README"), "").unwrap();
         assert_eq!(free_path(&dir, "README"), dir.join("README (2)"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn torrents() {
+        assert!(is_torrent("Debian.TORRENT", ""));
+        assert!(is_torrent("download", "application/x-bittorrent"));
+        assert!(!is_torrent("a.zip", "application/zip"));
     }
 
     #[test]

@@ -33,7 +33,7 @@ mod webview;
 pub use adblock::set_content_blocking;
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
-    set_download_observer,
+    set_download_observer, set_scheme_handler,
 };
 pub use runtime::{Config, Runtime, run_subprocess};
 pub use selftest::run as selftest_dmabuf;

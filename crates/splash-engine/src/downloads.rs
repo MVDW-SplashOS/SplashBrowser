@@ -90,6 +90,27 @@ pub fn set_download_handler(f: impl Fn(Option<WebView>, DownloadRequest) + 'stat
     HANDLER.with_borrow_mut(|h| *h = Some(Box::new(f)));
 }
 
+thread_local! {
+    static SCHEMES: RefCell<Option<(Vec<String>, SchemeHandler)>> = RefCell::default();
+}
+
+type SchemeHandler = Box<dyn Fn(&str) -> bool>;
+
+/// Addresses with these schemes (`magnet`) are not for the engine: a page
+/// going to one asks `f`, which hands it to an app and says true to stop
+/// the navigation.
+pub fn set_scheme_handler(schemes: &[&str], f: impl Fn(&str) -> bool + 'static) {
+    let schemes = schemes.iter().map(|s| s.to_ascii_lowercase()).collect();
+    SCHEMES.with_borrow_mut(|h| *h = Some((schemes, Box::new(f))));
+}
+
+/// Is `url` for the scheme handler, which took it?
+pub(crate) fn hand_over(url: &str) -> bool {
+    let Some((scheme, _)) = url.split_once(':') else { return false };
+    let scheme = scheme.to_ascii_lowercase();
+    SCHEMES.with_borrow(|h| h.as_ref().is_some_and(|(schemes, f)| schemes.contains(&scheme) && f(url)))
+}
+
 /// Hears every download's progress (about once a second, and at the end).
 pub fn set_download_observer(f: impl Fn(&DownloadProgress) + 'static) {
     OBSERVER.with_borrow_mut(|o| *o = Some(Box::new(f)));

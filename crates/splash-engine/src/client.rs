@@ -280,5 +280,18 @@ wrap_request_handler! {
         ) -> Option<ResourceRequestHandler> {
             crate::adblock::request_handler(frame.as_deref(), request?, request_initiator)
         }
+
+        fn on_before_browse(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            request: Option<&mut Request>,
+            _user_gesture: ::std::os::raw::c_int,
+            _is_redirect: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            // magnet: links go to the app that handles them, not to a page
+            let Some(request) = request else { return 0 };
+            crate::downloads::hand_over(&CefString::from(&request.url()).to_string()) as _
+        }
     }
 }
