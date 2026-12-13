@@ -9,13 +9,17 @@
 //!   cannot read files, so the browser serializes it ([`Blocker::cosmetic_blob`],
 //!   [`Blocker::resources_json`]) and the engine hands the bytes over.
 //!
-//! On disk (see [`Blocker::load_dir`]):
+//! On disk (see [`Blocker::load_dirs`]):
 //!
 //! ```text
 //! <dir>/lists/*.txt      filter lists; `ubo-*` lists may use trusted scriptlets
 //! <dir>/resources.json   scriptlets + redirect resources (tools/ubo_resources.py,
 //!                        then `splash-adblock-resources`)
 //! ```
+//!
+//! Several such directories stack: the package's copy under /usr/share and
+//! the user's, where [`update`] keeps fresh lists. A file in an earlier
+//! directory wins over one with the same name in a later one.
 //!
 //! Building the engines from ~150k rules takes 0.1 s (release) to 1 s
 //! (debug); [`Blocker::load_dir_cached`] keeps them, serialized, in a cache
@@ -29,6 +33,8 @@ use std::time::Instant;
 use adblock::Engine;
 use adblock::lists::{FilterSet, ParseOptions, RuleTypes};
 use adblock::resources::{PermissionMask, Resource};
+
+pub mod update;
 
 /// uBO's own lists may use trusted scriptlets (`requiresTrust`); that is how
 /// its YouTube rules rewrite player responses. Other lists may not.
@@ -96,7 +102,12 @@ impl Blocker {
     /// Loads `<dir>/lists/*.txt` and `<dir>/resources.json`.
     /// `Ok(None)` when there are no lists.
     pub fn load_dir(dir: &Path) -> Result<Option<Self>, String> {
-        Ok(Self::read_dir(dir)?.map(|(lists, resources)| Self::new(&lists, resources)))
+        Self::load_dirs(&[dir])
+    }
+
+    /// [`Blocker::load_dir`] over stacked directories, the first winning.
+    pub fn load_dirs(dirs: &[&Path]) -> Result<Option<Self>, String> {
+        Ok(Self::read_dirs(dirs)?.map(|(lists, resources)| Self::new(&lists, resources)))
     }
 
     /// [`Blocker::load_dir`], through a cache file in `cache_dir`: built
@@ -104,7 +115,12 @@ impl Blocker {
     /// version stay the same. A missing, stale or broken cache only costs
     /// a build (and is written again).
     pub fn load_dir_cached(dir: &Path, cache_dir: &Path) -> Result<Option<Self>, String> {
-        let Some((lists, resources)) = Self::read_dir(dir)? else { return Ok(None) };
+        Self::load_dirs_cached(&[dir], cache_dir)
+    }
+
+    /// [`Blocker::load_dirs`] through the cache of [`Blocker::load_dir_cached`].
+    pub fn load_dirs_cached(dirs: &[&Path], cache_dir: &Path) -> Result<Option<Self>, String> {
+        let Some((lists, resources)) = Self::read_dirs(dirs)? else { return Ok(None) };
         let key = cache_key(&lists, &resources);
         let path = cache_dir.join(CACHE_FILE);
         let t = Instant::now();
@@ -162,26 +178,33 @@ impl Blocker {
         std::fs::rename(&tmp, path)
     }
 
-    fn read_dir(dir: &Path) -> Result<Option<ListsAndResources>, String> {
-        let lists_dir = dir.join("lists");
-        let Ok(entries) = std::fs::read_dir(&lists_dir) else { return Ok(None) };
-        let mut paths: Vec<_> = entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|x| x == "txt"))
-            .collect();
-        paths.sort();
+    fn read_dirs(dirs: &[&Path]) -> Result<Option<ListsAndResources>, String> {
+        // file name -> path, the first directory holding a name wins
+        let mut paths = std::collections::BTreeMap::new();
+        for dir in dirs {
+            let Ok(entries) = std::fs::read_dir(dir.join("lists")) else { continue };
+            for path in entries.filter_map(|e| e.ok().map(|e| e.path())) {
+                if path.extension().is_some_and(|x| x == "txt")
+                    && let Some(name) = path.file_name()
+                {
+                    paths.entry(name.to_owned()).or_insert(path);
+                }
+            }
+        }
         if paths.is_empty() {
             return Ok(None);
         }
         let lists = paths
-            .iter()
+            .values()
             .map(|p| List::from_file(p).map_err(|e| format!("{}: {e}", p.display())))
             .collect::<Result<Vec<_>, _>>()?;
-        let resources_path = dir.join("resources.json");
-        let resources = match std::fs::read_to_string(&resources_path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", resources_path.display()))?,
-            Err(_) => {
-                log::warn!("{} missing: scriptlets and redirects disabled", resources_path.display());
+        let resources = match dirs.iter().map(|d| d.join("resources.json")).find(|p| p.is_file()) {
+            Some(path) => {
+                let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+                serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?
+            }
+            None => {
+                log::warn!("no resources.json: scriptlets and redirects disabled");
                 Vec::new()
             }
         };

@@ -78,8 +78,11 @@ newer `GtkFileDialog` has no choices.
 
 ### Content blocking data
 
-The browser reads `$XDG_DATA_HOME/splash-browser/adblock/`, or the directory in
-`SPLASH_ADBLOCK_DIR`:
+The browser reads `$XDG_DATA_HOME/splash-browser/adblock/` (or the directory in
+`SPLASH_ADBLOCK_DIR`), then `splash-browser/adblock/` in `$XDG_DATA_DIRS`: the
+package installs `resources.json` and a copy of the lists in
+`/usr/share/splash-browser/adblock/`. A file in the user's folder wins over
+the package's file of the same name. Both folders hold:
 
 ```
 lists/*.txt       filter lists (EasyList, EasyPrivacy, uBO's lists as ubo-*.txt;
@@ -94,7 +97,13 @@ python3 crates/splash-adblock/tools/ubo_resources.py <uBlock> /tmp/ubo-scriptlet
 cargo run -p splash-adblock --bin splash-adblock-resources -- /tmp/ubo-scriptlets.json <uBlock> resources.json
 ```
 
-Downloading and updating the lists in the browser itself is not done yet.
+The browser updates the lists itself: at a start when the user's copies are
+more than 4 days old (or missing), it downloads every list in
+`splash_adblock::update::LISTS` in the background into the user's folder. New
+lists are used from the next start. A download that fails, or isn't a filter
+list, leaves the old copy in place. `SPLASH_NO_LIST_UPDATES` turns this off.
+The package workflow makes `resources.json` from uBlock Origin at the version
+in `UBLOCK_VERSION`.
 
 ### Environment
 

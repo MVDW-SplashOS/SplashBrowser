@@ -22,6 +22,11 @@ done
 ln -sfv ../lib/splash-browser/splash-browser /usr/bin/splash-browser
 
 install -v -D -m644 data/com.splashos.Browser.desktop /usr/share/applications/com.splashos.Browser.desktop
+# content blocking: uBO's scriptlets and redirects, and the filter lists as
+# of the release (the browser keeps newer ones in each user's data folder)
+rm -rf /usr/share/splash-browser/adblock
+install -v -D -m644 adblock/resources.json /usr/share/splash-browser/adblock/resources.json
+install -v -D -m644 -t /usr/share/splash-browser/adblock/lists adblock/lists/*.txt
 # its settings in SplashOS Settings
 install -v -D -m644 data/settings/com.splashos.Browser.json /usr/share/splashos/settings/com.splashos.Browser.json
 

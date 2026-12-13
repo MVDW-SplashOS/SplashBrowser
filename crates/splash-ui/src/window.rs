@@ -2,9 +2,11 @@
 //!
 //!   AdwApplicationWindow
 //!     AdwToolbarView
-//!       AdwHeaderBar  [back] [forward] [reload]  (address)  [new tab] [menu]
-//!       AdwTabBar     (hidden with one tab)
+//!       GtkWindowHandle  AdwTabBar (tabs, [new tab])  [window buttons]
+//!       GtkBox        [back] [forward] [reload]  (address)  [menu]
 //!       AdwTabView    one splash_engine::WebView per page
+//!
+//! Tabs on top, in the title bar, as in Chrome: they stay shown with one tab.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -69,11 +71,11 @@ impl BrowserWindow {
             .input_purpose(gtk::InputPurpose::Url)
             .build();
 
-        let header = adw::HeaderBar::new();
-        header.pack_start(&back);
-        header.pack_start(&forward);
-        header.pack_start(&reload);
-        header.set_title_widget(Some(&entry));
+        let nav = gtk::Box::builder().spacing(6).css_classes(["toolbar"]).build();
+        nav.append(&back);
+        nav.append(&forward);
+        nav.append(&reload);
+        nav.append(&entry);
         let menu = gio::Menu::new();
         let page = gio::Menu::new();
         page.append(Some("Save Page…"), Some("win.save-page"));
@@ -88,14 +90,28 @@ impl BrowserWindow {
             .menu_model(&menu)
             .primary(true)
             .build();
-        header.pack_end(&menu_button);
-        header.pack_end(&new_tab);
+        nav.append(&menu_button);
 
         let tab_view = adw::TabView::new();
-        let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(true).build();
+        let tab_bar = adw::TabBar::builder()
+            .view(&tab_view)
+            .autohide(false)
+            .expand_tabs(false)
+            .hexpand(true)
+            .end_action_widget(&new_tab)
+            .build();
+        // The title bar is the tab strip, from the left edge to the window
+        // buttons (an AdwHeaderBar would center it as a title).
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        strip.append(&gtk::WindowControls::new(gtk::PackType::Start));
+        strip.append(&tab_bar);
+        let end_controls = gtk::WindowControls::new(gtk::PackType::End);
+        end_controls.set_margin_end(6);
+        strip.append(&end_controls);
+        let header = gtk::WindowHandle::builder().child(&strip).build();
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
-        toolbar.add_top_bar(&tab_bar);
+        toolbar.add_top_bar(&nav);
         toolbar.set_content(Some(&tab_view));
 
         let window = adw::ApplicationWindow::builder()

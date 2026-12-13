@@ -8,8 +8,10 @@
 //! instances must not share a profile).
 //!
 //! Environment: SPLASH_PROFILE_DIR, SPLASH_ADBLOCK_DIR (default under
-//! $XDG_DATA_HOME/splash-browser), SPLASH_OZONE (wayland), SPLASH_CEF_FLAGS,
-//! SPLASH_NO_SANDBOX, RUST_LOG; engine knobs are listed in splash-engine.
+//! $XDG_DATA_HOME/splash-browser; the package's lists under
+//! $XDG_DATA_DIRS/splash-browser/adblock come after it), SPLASH_OZONE
+//! (wayland), SPLASH_CEF_FLAGS, SPLASH_NO_SANDBOX, SPLASH_NO_LIST_UPDATES,
+//! RUST_LOG; engine knobs are listed in splash-engine.
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -73,6 +75,9 @@ fn main() -> ExitCode {
 
     // downloads go through SplashOS Downloads
     splash_ui::downloads::install();
+    if prefs.block_ads() {
+        update_lists();
+    }
     splash_engine::set_content_blocking(prefs.block_ads());
     prefs.connect_changed(|prefs| {
         log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });
@@ -145,6 +150,42 @@ fn data_dir(env: &str, name: &str) -> PathBuf {
     std::env::var_os(env).map(PathBuf::from).unwrap_or_else(|| glib::user_data_dir().join("splash-browser").join(name))
 }
 
+/// The user's filter data, then the package's (/usr/share/...).
+fn adblock_dirs() -> Vec<PathBuf> {
+    let mut dirs = vec![data_dir("SPLASH_ADBLOCK_DIR", "adblock")];
+    dirs.extend(glib::system_data_dirs().into_iter().map(|d| d.join("splash-browser").join("adblock")));
+    dirs
+}
+
+/// Fetches new filter lists in the background when the user's are older
+/// than a few days (or there are none yet). They are used from the next
+/// start; until then the lists already loaded keep blocking.
+fn update_lists() {
+    let dir = data_dir("SPLASH_ADBLOCK_DIR", "adblock");
+    if std::env::var_os("SPLASH_NO_LIST_UPDATES").is_some()
+        || !splash_adblock::update::due(&dir, std::time::SystemTime::now())
+    {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("filter lists".into()).spawn(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(20))
+            .timeout(std::time::Duration::from_secs(120))
+            .build();
+        let fetch = |url: &str| -> Result<String, String> {
+            agent.get(url).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())
+        };
+        let report = splash_adblock::update::run(&dir, fetch);
+        log::info!("adblock: updated {} filter lists in {}", report.updated.len(), dir.display());
+        for (name, why) in report.failed {
+            log::warn!("adblock: cannot update {name}: {why}");
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("adblock: cannot start the list update: {e}");
+    }
+}
+
 fn engine_config() -> splash_engine::Config {
     let mut config = splash_engine::Config::new(data_dir("SPLASH_PROFILE_DIR", "profile"));
     if let Ok(ozone) = std::env::var("SPLASH_OZONE") {
@@ -154,15 +195,17 @@ fn engine_config() -> splash_engine::Config {
     if let Ok(flags) = std::env::var("SPLASH_CEF_FLAGS") {
         config.switches = flags.split_whitespace().map(String::from).collect();
     }
-    let adblock_dir = data_dir("SPLASH_ADBLOCK_DIR", "adblock");
+    let adblock_dirs = adblock_dirs();
     let adblock_cache = std::env::var_os("SPLASH_CACHE_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| glib::user_cache_dir().join("splash-browser"))
         .join("adblock");
-    config.adblock = match splash_adblock::Blocker::load_dir_cached(&adblock_dir, &adblock_cache) {
+    let dirs: Vec<&std::path::Path> = adblock_dirs.iter().map(PathBuf::as_path).collect();
+    config.adblock = match splash_adblock::Blocker::load_dirs_cached(&dirs, &adblock_cache) {
         Ok(Some(blocker)) => Some(blocker),
         Ok(None) => {
-            log::info!("no filter lists in {}: content blocking off", adblock_dir.join("lists").display());
+            // the update fetches them for the next start
+            log::warn!("no filter lists in {}: content blocking off", adblock_dirs[0].join("lists").display());
             None
         }
         Err(e) => {

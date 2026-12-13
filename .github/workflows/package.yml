@@ -5,6 +5,11 @@
 # CEF is not in the tarball: the distro has it as a package of its own (cef,
 # in /usr/lib/cef), and the recipe builds against it with CEF_PATH. Here the
 # verification build downloads it into .cef, as a developer's first build does.
+#
+# Content blocking data goes in the tarball (adblock/): resources.json,
+# made from uBlock Origin at UBLOCK_VERSION, and a copy of the filter lists
+# so blocking works from the first start (the browser updates the lists
+# itself every few days).
 name: package splash_browser
 
 on:
@@ -17,6 +22,9 @@ on:
 
 permissions:
   contents: write
+
+env:
+  UBLOCK_VERSION: "1.77.4"
 
 jobs:
   package:
@@ -66,13 +74,26 @@ jobs:
       - name: Verification build (offline, vendored)
         run: cargo build --release --offline -p splash-browser
 
+      - name: Content blocking data
+        run: |
+          git clone -q --depth 1 --branch "$UBLOCK_VERSION" https://github.com/gorhill/uBlock uBlock
+          mkdir -p adblock/lists
+          python3 crates/splash-adblock/tools/ubo_resources.py uBlock ubo-scriptlets.json
+          cargo run --release --offline -p splash-adblock --bin splash-adblock-resources -- \
+              ubo-scriptlets.json uBlock adblock/resources.json
+          cargo run --release --offline -p splash-adblock --bin splash-adblock-lists |
+          while read -r name url; do
+              curl -fsSL --retry 3 -o "adblock/lists/$name" "$url"
+          done
+          ls -l adblock adblock/lists
+
       - name: Assemble the source package tarball
         id: package
         run: |
           ver="${{ steps.version.outputs.version }}"
           pkg="splash_browser-$ver"
           mkdir -p "stage/$pkg"
-          cp -r Cargo.toml Cargo.lock README.md LICENSE rustfmt.toml crates data .cargo vendor "stage/$pkg/"
+          cp -r Cargo.toml Cargo.lock README.md LICENSE rustfmt.toml crates data adblock .cargo vendor "stage/$pkg/"
           # the build recipe, as in every repacked package
           cp -r packaging/. "stage/$pkg/"
           tar --owner=0 --group=0 --numeric-owner \
