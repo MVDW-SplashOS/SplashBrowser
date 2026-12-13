@@ -124,7 +124,7 @@ pub fn open_in_downloads(address: &str) {
         address.to_string()
     };
     let Some(conn) = bus() else { return };
-    let args = (vec![uri], glib::VariantDict::new(None).end()).to_variant();
+    let args = (vec![uri], HashMap::<String, glib::Variant>::new()).to_variant();
     let local = address.starts_with('/').then(|| PathBuf::from(address));
     conn.call(
         Some(NAME),
@@ -142,7 +142,14 @@ pub fn open_in_downloads(address: &str) {
             // a .torrent or .nzb file then goes where downloads go, for another app
             if let Some(path) = local {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let _ = std::fs::rename(&path, free_path(&downloads_dir(), &name));
+                let dir = downloads_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                let to = free_path(&dir, &name);
+                // the cache may be on another file system
+                if std::fs::rename(&path, &to).is_err() && std::fs::copy(&path, &to).is_ok() {
+                    let _ = std::fs::remove_file(&path);
+                }
+                log::info!("{} is in {}", name, dir.display());
             }
         },
     );
