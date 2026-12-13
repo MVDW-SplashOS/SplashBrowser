@@ -1,0 +1,9 @@
+# Basic package metadata
+package: "splash_browser"
+version: "0.1.0"
+
+# Build information
+build:
+  1:
+    script: "splash_browser.sh"
+    patch: false
