@@ -8,8 +8,9 @@
 #
 # Content blocking data goes in the tarball (adblock/): resources.json,
 # made from uBlock Origin at UBLOCK_VERSION, and a copy of the filter lists
-# so blocking works from the first start (the browser updates the lists
-# itself every few days).
+# so blocking works from the first start. The browser keeps both fresh
+# itself: each list when it expires (12 hours for uBO's quick fixes), and
+# resources.json daily from the adblock-resources workflow's release.
 name: package splash_browser
 
 on:

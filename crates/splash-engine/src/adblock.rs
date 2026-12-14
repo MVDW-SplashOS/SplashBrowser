@@ -8,16 +8,21 @@
 //!   when a frame's script context is created, before the page's first
 //!   script. Renderers get the cosmetic engine through each browser's
 //!   creation info (`extra_info`), because the sandbox blocks file access.
+//! * Updated lists ([`set_blocker`]) take effect at once: requests use the
+//!   new engine, renderers get the new cosmetic data in a message (and new
+//!   browsers in their creation info); each keeps the newest version.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use cef::*;
 use splash_adblock::{Cosmetic, Decision};
 
 const KEY_COSMETIC: &str = "splash.adblock.cosmetic";
 const KEY_RESOURCES: &str = "splash.adblock.resources";
+const KEY_VERSION: &str = "splash.adblock.version";
+const UPDATE: &str = "splash-adblock-update";
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -27,11 +32,39 @@ pub fn set_content_blocking(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }
 
-fn blocker() -> Option<&'static splash_adblock::Blocker> {
+fn blocker() -> Option<Arc<splash_adblock::Blocker>> {
     if !ENABLED.load(Ordering::Relaxed) {
         return None;
     }
-    crate::runtime::shared()?.adblock.as_ref()
+    crate::runtime::shared()?.adblock.read().ok()?.clone()
+}
+
+fn version() -> u64 {
+    crate::runtime::shared().map_or(0, |s| s.adblock_version.load(Ordering::SeqCst))
+}
+
+/// New filters (updated lists), for every page from now on, open ones too.
+/// Call on the main thread.
+pub fn set_blocker(blocker: splash_adblock::Blocker) {
+    let Some(shared) = crate::runtime::shared() else { return };
+    log::info!("adblock: new filters: {}", blocker.summary());
+    let blocker = Arc::new(blocker);
+    if let Ok(mut b) = shared.adblock.write() {
+        *b = Some(blocker.clone());
+    }
+    let version = shared.adblock_version.fetch_add(1, Ordering::SeqCst) + 1;
+    for browser in crate::webview::all_browsers() {
+        let (Some(frame), Some(mut message)) = (browser.main_frame(), process_message_create(Some(&UPDATE.into())))
+        else {
+            continue;
+        };
+        if let Some(args) = message.argument_list() {
+            args.set_int(0, version as i32);
+            args.set_binary(1, binary_value_create(Some(blocker.cosmetic_blob())).as_mut());
+            args.set_binary(2, binary_value_create(Some(blocker.resources_json())).as_mut());
+        }
+        frame.send_process_message(ProcessId::RENDERER, Some(&mut message));
+    }
 }
 
 /// Creation info for a new browser: the renderer half of the blocker.
@@ -42,6 +75,7 @@ pub(crate) fn browser_extra_info() -> Option<DictionaryValue> {
     let mut resources = binary_value_create(Some(blocker.resources_json()));
     dict.set_binary(Some(&KEY_COSMETIC.into()), cosmetic.as_mut());
     dict.set_binary(Some(&KEY_RESOURCES.into()), resources.as_mut());
+    dict.set_int(Some(&KEY_VERSION.into()), version() as i32);
     Some(dict)
 }
 
@@ -212,10 +246,34 @@ wrap_resource_handler! {
 
 // ---- renderer process ------------------------------------------------------
 
-static COSMETIC: OnceLock<Option<Cosmetic>> = OnceLock::new();
+/// The newest cosmetic data this renderer got, and its version.
+static COSMETIC: Mutex<Option<(i32, Arc<Cosmetic>)>> = Mutex::new(None);
 
-fn cosmetic() -> Option<&'static Cosmetic> {
-    COSMETIC.get().and_then(Option::as_ref)
+fn cosmetic() -> Option<Arc<Cosmetic>> {
+    COSMETIC.lock().ok()?.as_ref().map(|(_, c)| c.clone())
+}
+
+/// Takes `blob`/`resources` unless this renderer has these or newer.
+fn take_cosmetic(version: i32, blob: impl FnOnce() -> Option<(Vec<u8>, Vec<u8>)>) {
+    let Ok(mut current) = COSMETIC.lock() else { return };
+    if current.as_ref().is_some_and(|(v, _)| *v >= version) {
+        return;
+    }
+    let Some((blob, resources)) = blob() else { return };
+    match Cosmetic::from_blobs(&blob, &resources) {
+        Ok(c) => {
+            log::debug!("renderer adblock: filters version {version}");
+            *current = Some((version, Arc::new(c)))
+        }
+        Err(e) => log::error!("renderer adblock: {e}"),
+    }
+}
+
+fn binary_arg(args: &ListValue, index: usize) -> Option<Vec<u8>> {
+    let value = args.binary(index)?;
+    let mut buf = vec![0u8; value.size()];
+    value.data(Some(&mut buf), 0);
+    Some(buf)
 }
 
 pub(crate) fn render_process_handler() -> RenderProcessHandler {
@@ -240,6 +298,12 @@ wrap_render_process_handler! {
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
+            if let Some(message) = message.as_deref().filter(|m| CefString::from(&m.name()).to_string() == UPDATE) {
+                if let Some(args) = message.argument_list() {
+                    take_cosmetic(args.int(0), || Some((binary_arg(&args, 1)?, binary_arg(&args, 2)?)));
+                }
+                return 1;
+            }
             match (frame, message) {
                 (Some(frame), Some(message)) => (crate::query::on_renderer_message(frame, message)
                     || crate::store::on_renderer_message(frame, message)) as _,
@@ -253,12 +317,8 @@ wrap_render_process_handler! {
             extra_info: Option<&mut DictionaryValue>,
         ) {
             let Some(info) = extra_info else { return };
-            COSMETIC.get_or_init(|| {
-                let (blob, resources) = (binary(info, KEY_COSMETIC)?, binary(info, KEY_RESOURCES)?);
-                Cosmetic::from_blobs(&blob, &resources)
-                    .inspect_err(|e| log::error!("renderer adblock: {e}"))
-                    .ok()
-            });
+            let version = info.int(Some(&KEY_VERSION.into()));
+            take_cosmetic(version, || Some((binary(info, KEY_COSMETIC)?, binary(info, KEY_RESOURCES)?)));
         }
 
         fn on_context_released(

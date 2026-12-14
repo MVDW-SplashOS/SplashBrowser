@@ -139,13 +139,20 @@ python3 crates/splash-adblock/tools/ubo_resources.py <uBlock> /tmp/ubo-scriptlet
 cargo run -p splash-adblock --bin splash-adblock-resources -- /tmp/ubo-scriptlets.json <uBlock> resources.json
 ```
 
-The browser updates the lists itself: at a start when the user's copies are
-more than 4 days old (or missing), it downloads every list in
-`splash_adblock::update::LISTS` in the background into the user's folder. New
-lists are used from the next start. A download that fails, or isn't a filter
-list, leaves the old copy in place. `SPLASH_NO_LIST_UPDATES` turns this off.
-The package workflow makes `resources.json` from uBlock Origin at the version
-in `UBLOCK_VERSION`.
+The browser keeps this data fresh itself, at start and then every hour, in
+the background, into the user's folder:
+
+- each list in `splash_adblock::update::LISTS` once it is older than its own
+  `! Expires:` line says (12 hours for uBO's quick fixes, where YouTube's
+  fixes land first; a few days for the others);
+- `resources.json` once a day, from the `adblock-resources` release, which
+  the `adblock-resources` workflow rebuilds daily from the newest uBlock
+  Origin release (lists call scriptlets only new uBO versions have).
+
+New filters apply at once, to open tabs too (the renderers get them in a
+message). A download that fails, or isn't what it should be, leaves the old
+copy in place. `SPLASH_NO_LIST_UPDATES` turns this off. The package's own
+copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 
 ### Environment
 
@@ -180,8 +187,8 @@ in `UBLOCK_VERSION`.
 - Not handled yet: IME, drag and drop, DevTools,
   JavaScript dialogs, permission prompts, file choosers (`<input type=file>`).
 - Downloads: no pause/resume, and an interrupted download starts over.
-- Content blocking: no procedural cosmetic filters, list updates only apply
-  to new tabs (see `spikes/adblock`).
+- Content blocking: no procedural cosmetic filters, and uBO's isolated-world
+  scriptlets run in the page's world (see `spikes/adblock`).
 
 ## License
 

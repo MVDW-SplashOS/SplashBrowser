@@ -1,0 +1,62 @@
+# Makes the content blocker's scriptlets and redirect stubs (resources.json)
+# from the newest uBlock Origin release, once a day, and publishes them on
+# the fixed "adblock-resources" release. The browser fetches that file daily
+# (splash-adblock update.rs, RESOURCES_URL): site fixes in uBO's lists,
+# YouTube's above all, call scriptlets that only new uBO releases have, and
+# the copy in the package is only as new as the package.
+name: adblock resources
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5 * * *"
+  push:
+    branches:
+      - main
+    paths:
+      - "crates/splash-adblock/**"
+      - ".github/workflows/adblock-resources.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  resources:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout the sources
+        uses: actions/checkout@v4
+
+      - name: Set up the rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Find the newest uBlock Origin release
+        id: ubo
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh api repos/gorhill/uBlock/releases/latest --jq .tag_name)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "uBlock Origin $tag"
+
+      - name: Make resources.json
+        run: |
+          git clone -q --depth 1 --branch "${{ steps.ubo.outputs.tag }}" https://github.com/gorhill/uBlock uBlock
+          python3 crates/splash-adblock/tools/ubo_resources.py uBlock ubo-scriptlets.json
+          cargo run --release -p splash-adblock --bin splash-adblock-resources -- \
+              ubo-scriptlets.json uBlock resources.json
+          python3 -c "import json; r = json.load(open('resources.json')); assert len(r) > 100, len(r); print(len(r), 'resources')"
+
+      - name: Publish
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: adblock-resources
+          name: "Content blocking resources (uBlock Origin ${{ steps.ubo.outputs.tag }})"
+          body: |
+            Scriptlets and redirect stubs for SplashBrowser's content blocker, made from
+            uBlock Origin ${{ steps.ubo.outputs.tag }}. Updated daily; the browser fetches
+            resources.json from here.
+          prerelease: true
+          make_latest: false
+          fail_on_unmatched_files: true
+          files: resources.json

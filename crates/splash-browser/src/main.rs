@@ -239,14 +239,30 @@ fn adblock_dirs() -> Vec<PathBuf> {
     dirs
 }
 
-/// Fetches new filter lists in the background when the user's are older
-/// than a few days (or there are none yet). They are used from the next
-/// start; until then the lists already loaded keep blocking.
+/// Keeps the filter lists fresh: now and every hour, the lists past their
+/// expiry (uBO's quick fixes: 12 hours) are fetched in the background, and
+/// the new filters replace the running ones at once.
 fn update_lists() {
+    if std::env::var_os("SPLASH_NO_LIST_UPDATES").is_some() {
+        return;
+    }
+    check_lists();
+    glib::timeout_add_seconds_local(3600, || {
+        check_lists();
+        glib::ControlFlow::Continue
+    });
+}
+
+thread_local! {
+    static UPDATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn check_lists() {
     let dir = data_dir("SPLASH_ADBLOCK_DIR", "adblock");
-    if std::env::var_os("SPLASH_NO_LIST_UPDATES").is_some()
-        || !splash_adblock::update::due(&dir, std::time::SystemTime::now())
-    {
+    let now = std::time::SystemTime::now();
+    let due = splash_adblock::update::due_lists(&dir, now);
+    let resources_due = splash_adblock::update::resources_due(&dir, now);
+    if (due.is_empty() && !resources_due) || UPDATING.replace(true) {
         return;
     }
     let spawned = std::thread::Builder::new().name("filter lists".into()).spawn(move || {
@@ -257,15 +273,44 @@ fn update_lists() {
         let fetch = |url: &str| -> Result<String, String> {
             agent.get(url).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())
         };
-        let report = splash_adblock::update::run(&dir, fetch);
-        log::info!("adblock: updated {} filter lists in {}", report.updated.len(), dir.display());
-        for (name, why) in report.failed {
+        let report = splash_adblock::update::run_lists(&dir, &due, fetch);
+        log::info!("adblock: updated {:?} in {}", report.updated, dir.display());
+        for (name, why) in &report.failed {
             log::warn!("adblock: cannot update {name}: {why}");
         }
+        let mut changed = !report.updated.is_empty();
+        if resources_due {
+            match splash_adblock::update::fetch_resources(&dir, fetch) {
+                Ok(()) => {
+                    log::info!("adblock: updated the scriptlets (resources.json)");
+                    changed = true;
+                }
+                Err(e) => log::warn!("adblock: cannot update the scriptlets: {e}"),
+            }
+        }
+        let blocker = if changed { load_blocker().ok().flatten() } else { None };
+        glib::MainContext::default().invoke(move || {
+            UPDATING.set(false);
+            if let Some(blocker) = blocker {
+                splash_engine::set_blocker(blocker);
+            }
+        });
     });
     if let Err(e) = spawned {
+        UPDATING.set(false);
         log::warn!("adblock: cannot start the list update: {e}");
     }
+}
+
+/// The filters from the user's and the package's lists (through the cache).
+fn load_blocker() -> Result<Option<splash_adblock::Blocker>, String> {
+    let adblock_dirs = adblock_dirs();
+    let cache = std::env::var_os("SPLASH_CACHE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| glib::user_cache_dir().join("splash-browser"))
+        .join("adblock");
+    let dirs: Vec<&std::path::Path> = adblock_dirs.iter().map(PathBuf::as_path).collect();
+    splash_adblock::Blocker::load_dirs_cached(&dirs, &cache)
 }
 
 fn engine_config() -> splash_engine::Config {
@@ -277,17 +322,11 @@ fn engine_config() -> splash_engine::Config {
     if let Ok(flags) = std::env::var("SPLASH_CEF_FLAGS") {
         config.switches = flags.split_whitespace().map(String::from).collect();
     }
-    let adblock_dirs = adblock_dirs();
-    let adblock_cache = std::env::var_os("SPLASH_CACHE_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| glib::user_cache_dir().join("splash-browser"))
-        .join("adblock");
-    let dirs: Vec<&std::path::Path> = adblock_dirs.iter().map(PathBuf::as_path).collect();
-    config.adblock = match splash_adblock::Blocker::load_dirs_cached(&dirs, &adblock_cache) {
+    config.adblock = match load_blocker() {
         Ok(Some(blocker)) => Some(blocker),
         Ok(None) => {
             // the update fetches them for the next start
-            log::warn!("no filter lists in {}: content blocking off", adblock_dirs[0].join("lists").display());
+            log::warn!("no filter lists in {}: content blocking off", adblock_dirs()[0].join("lists").display());
             None
         }
         Err(e) => {

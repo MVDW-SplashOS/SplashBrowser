@@ -33,7 +33,9 @@ impl Config {
 
 /// Browser-process data read from CEF callbacks on any thread.
 pub(crate) struct Shared {
-    pub adblock: Option<splash_adblock::Blocker>,
+    /// Swapped when the filter lists are updated (see adblock::set_blocker).
+    pub adblock: std::sync::RwLock<Option<std::sync::Arc<splash_adblock::Blocker>>>,
+    pub adblock_version: std::sync::atomic::AtomicU64,
     ozone: String,
     switches: Vec<String>,
 }
@@ -93,7 +95,12 @@ impl Runtime {
         if let Some(blocker) = &config.adblock {
             log::info!("adblock: {}", blocker.summary());
         }
-        let shared = Shared { adblock: config.adblock, ozone: config.ozone, switches: config.switches };
+        let shared = Shared {
+            adblock: std::sync::RwLock::new(config.adblock.map(std::sync::Arc::new)),
+            adblock_version: std::sync::atomic::AtomicU64::new(1),
+            ozone: config.ozone,
+            switches: config.switches,
+        };
         SHARED.set(shared).map_err(|_| "engine already started")?;
 
         let args = args();

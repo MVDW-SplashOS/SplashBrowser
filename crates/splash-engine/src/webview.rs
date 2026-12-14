@@ -216,6 +216,16 @@ impl Default for WebView {
     }
 }
 
+thread_local! {
+    /// Every view with a browser, for messages to all pages.
+    static VIEWS: RefCell<Vec<glib::WeakRef<WebView>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The browsers of every open view.
+pub(crate) fn all_browsers() -> Vec<cef::Browser> {
+    VIEWS.with_borrow(|v| v.iter().filter_map(|w| w.upgrade()?.cef_browser()).collect())
+}
+
 impl WebView {
     pub fn new() -> Self {
         glib::Object::new()
@@ -583,6 +593,10 @@ impl WebView {
     }
 
     pub(crate) fn attach_browser(&self, browser: cef::Browser) {
+        VIEWS.with_borrow_mut(|v| {
+            v.retain(|w| w.upgrade().is_some());
+            v.push(self.downgrade());
+        });
         let imp = self.imp();
         imp.creating.set(false);
         log::debug!("browser {} created, frame mode {:?}", browser.identifier(), imp.mode.get());

@@ -35,7 +35,7 @@ mod selftest;
 mod store;
 mod webview;
 
-pub use adblock::set_content_blocking;
+pub use adblock::{set_blocker, set_content_blocking};
 pub use client::end_private_session;
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
