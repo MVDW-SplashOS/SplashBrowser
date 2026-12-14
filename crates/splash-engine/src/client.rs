@@ -34,22 +34,19 @@ pub fn end_private_session() {
     PRIVATE.with_borrow_mut(|ctx| ctx.take());
 }
 
-pub(crate) fn create_browser(view: &WebView, uri: &str) {
-    let window_info = WindowInfo {
+fn window_info(view: &WebView) -> WindowInfo {
+    WindowInfo {
         windowless_rendering_enabled: true as _,
         shared_texture_enabled: view.dmabuf_mode() as _,
         // Frames are requested from GTK's frame clock (WebView::track_size).
         external_begin_frame_enabled: view.external_begin_frame() as _,
         ..Default::default()
-    };
-    let settings = BrowserSettings {
-        windowless_frame_rate: 60,
-        // Opaque white until the page paints; avoids transparent first frames.
-        background_color: 0xffff_ffff,
-        ..Default::default()
-    };
+    }
+}
+
+fn client(view: &WebView) -> Client {
     let weak = view.downgrade();
-    let mut client = SplashClient::new(
+    SplashClient::new(
         SplashRenderHandler::new(weak.clone()),
         SplashDisplayHandler::new(weak.clone()),
         SplashLoadHandler::new(weak.clone()),
@@ -58,7 +55,18 @@ pub(crate) fn create_browser(view: &WebView, uri: &str) {
         crate::downloads::SplashDownloadHandler::new(view.downgrade()),
         crate::menu::handler(weak.clone()),
         weak,
-    );
+    )
+}
+
+pub(crate) fn create_browser(view: &WebView, uri: &str) {
+    let window_info = window_info(view);
+    let settings = BrowserSettings {
+        windowless_frame_rate: 60,
+        // Opaque white until the page paints; avoids transparent first frames.
+        background_color: 0xffff_ffff,
+        ..Default::default()
+    };
+    let mut client = client(view);
     let mut extra_info = crate::adblock::browser_extra_info();
     let mut context = if view.is_private() { private_context() } else { None };
     if view.is_private() && context.is_none() {
@@ -294,16 +302,32 @@ wrap_life_span_handler! {
             _frame: Option<&mut Frame>,
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
-            _target_frame_name: Option<&CefString>,
+            target_frame_name: Option<&CefString>,
             target_disposition: WindowOpenDisposition,
             _user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
-            _window_info: Option<&mut WindowInfo>,
-            _client: Option<&mut Option<Client>>,
-            _settings: Option<&mut BrowserSettings>,
-            _extra_info: Option<&mut Option<DictionaryValue>>,
+            window_info: Option<&mut WindowInfo>,
+            client: Option<&mut Option<Client>>,
+            settings: Option<&mut BrowserSettings>,
+            extra_info: Option<&mut Option<DictionaryValue>>,
             _no_javascript_access: Option<&mut ::std::os::raw::c_int>,
         ) -> ::std::os::raw::c_int {
+            // Picture-in-Picture (pip.rs): a real popup, scripted by its opener
+            let name = target_frame_name.map(|n| n.to_string()).unwrap_or_default();
+            if let (Some(view), Some(size), Some(window_info), Some(client), Some(settings)) =
+                (self.view.upgrade(), crate::pip::window_size(&name), window_info, client, settings)
+            {
+                let popup = WebView::new_popup(view.is_private());
+                *window_info = self::window_info(&popup);
+                *client = Some(self::client(&popup));
+                settings.windowless_frame_rate = 60;
+                settings.background_color = 0xff00_0000;
+                if let Some(extra_info) = extra_info {
+                    *extra_info = crate::adblock::browser_extra_info();
+                }
+                view.picture_in_picture_window(&popup, size);
+                return 0;
+            }
             // No native popup windows off-screen: the UI opens a tab instead.
             // (The new page has no window.opener; see engine README.)
             if let (Some(view), Some(url)) = (self.view.upgrade(), target_url) {

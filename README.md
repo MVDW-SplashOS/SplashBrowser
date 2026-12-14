@@ -34,9 +34,12 @@ running extensions; pin one to give it a button of its own on the toolbar
 
 Picture-in-Picture is the browser's own: Chromium's needs browser windows a
 windowless CEF lacks, so `requestPictureInPicture()` (from pages or extension
-content scripts) moves the tab's view into a small window showing only the
-video (`splash-engine/src/pip.rs`). Alt+P or a video's right-click menu does it
-too, and so does the Google Picture-in-Picture extension's button.
+content scripts) opens a popup scripted by the page that shows the video alone
+(`captureStream()`), with play/pause, seek, ±10 s, mute and back-to-tab
+controls, in a small window; the page stays in its tab
+(`splash-engine/src/pip.rs`). Alt+P, a video's right-click menu and the Google
+Picture-in-Picture extension's button do it too; that button is greyed out
+while the tab has no video.
 
 The store's buttons call Chrome's installer, which shows Chrome's own dialogs
 and crashes a windowless browser; `splash-engine/src/store.rs` routes those

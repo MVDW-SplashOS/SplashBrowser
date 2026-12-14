@@ -242,8 +242,7 @@ wrap_render_process_handler! {
         ) -> ::std::os::raw::c_int {
             match (frame, message) {
                 (Some(frame), Some(message)) => (crate::query::on_renderer_message(frame, message)
-                    || crate::store::on_renderer_message(frame, message)
-                    || crate::pip::on_renderer_message(frame, message)) as _,
+                    || crate::store::on_renderer_message(frame, message)) as _,
                 _ => 0,
             }
         }
@@ -270,6 +269,7 @@ wrap_render_process_handler! {
         ) {
             if let Some(frame) = frame {
                 crate::media::on_context_released(frame);
+                crate::pip::on_context_released(frame);
             }
         }
 

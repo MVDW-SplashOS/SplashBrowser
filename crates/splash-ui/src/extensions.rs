@@ -498,8 +498,13 @@ pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Box {
 fn pinned_button(e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Button {
     let button =
         gtk::Button::builder().child(&action_icon(e, 16)).tooltip_text(action_title(e)).css_classes(["flat"]).build();
-    let run = action_handler(e, open_tab.clone());
-    button.connect_clicked(move |b| run(b.upcast_ref()));
+    if e.id == PIP_EXTENSION {
+        // greyed out while the tab has no video
+        button.set_action_name(Some("win.picture-in-picture"));
+    } else {
+        let run = action_handler(e, open_tab.clone());
+        button.connect_clicked(move |b| run(b.upcast_ref()));
+    }
     // right click: options, unpin, manage
     let click = gtk::GestureClick::builder().button(3).build();
     let ext = e.clone();

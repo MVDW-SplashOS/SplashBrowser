@@ -51,8 +51,6 @@ struct Tab {
     id: TabId,
     page: adw::TabPage,
     view: WebView,
-    /// The page's child; the view leaves it for Picture-in-Picture.
-    holder: gtk::Box,
     group: Option<GroupId>,
 }
 
@@ -317,7 +315,7 @@ impl Inner {
             &["<Alt>p"],
             with(|s| {
                 if let Some(v) = s.current() {
-                    v.toggle_picture_in_picture(None, |_| {});
+                    v.toggle_picture_in_picture(None);
                 }
             }),
         );
@@ -563,19 +561,26 @@ impl Inner {
         let id = TabId::next();
         let view = if self.private { WebView::new_private() } else { WebView::new() };
         view.set_vexpand(true);
-        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        holder.append(&view);
-        let page = self.tab_view.append(&holder);
+        let page = self.tab_view.append(&view);
         page.set_title(NEW_TAB_TITLE);
-        self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), holder, group: None });
+        self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), group: None });
 
         let this = Rc::downgrade(self);
-        view.connect_picture_in_picture(move |view, enter| {
-            let Some(this) = this.upgrade() else { return };
-            if enter {
-                this.enter_pip(view);
-            } else {
-                this.leave_pip(view);
+        view.connect_picture_in_picture_window(move |view, popup, width, height| {
+            if let Some(this) = this.upgrade() {
+                this.show_pip(view, popup, width, height);
+            }
+        });
+        let this = Rc::downgrade(self);
+        view.connect_show_requested(move |view| {
+            if let Some(this) = this.upgrade() {
+                this.show_view(view);
+            }
+        });
+        let this = Rc::downgrade(self);
+        view.connect_has_video_notify(move |view| {
+            if let Some(this) = this.upgrade() {
+                this.sync_header_if(view);
             }
         });
 
@@ -762,52 +767,45 @@ impl Inner {
 
     // ---- Picture-in-Picture ------------------------------------------------
 
-    /// The page showed only its video (pip.rs): the view moves to a small
-    /// window of its own, the tab shows where it went.
-    fn enter_pip(self: &Rc<Self>, view: &WebView) {
-        if self.pips.borrow().iter().any(|(v, _)| v == view) {
-            return;
-        }
-        let Some(holder) = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.holder.clone()) else {
-            return;
-        };
-        let back = gtk::Button::builder().label("Back to Tab").halign(gtk::Align::Center).css_classes(["pill"]).build();
-        let placeholder = adw::StatusPage::builder()
-            .icon_name("view-restore-symbolic")
-            .title("Playing in Picture-in-Picture")
-            .child(&back)
-            .vexpand(true)
-            .build();
-        holder.remove(view);
-        holder.append(&placeholder);
+    /// A video of `view` plays in `popup` (pip.rs), which gets a small
+    /// window of its own; closing the window ends Picture-in-Picture.
+    fn show_pip(self: &Rc<Self>, view: &WebView, popup: &WebView, width: i32, height: i32) {
+        let (w, h) = pip_size(width, height);
+        // the title bar on top
+        let h = h + 37;
         let pip = gtk::Window::builder()
             .title(format!("{} — Picture-in-Picture", view.title()))
-            .default_width(480)
-            .default_height(270)
-            .child(view)
+            .default_width(w)
+            .default_height(h)
+            .child(popup)
             .build();
         if let Some(app) = self.window.application() {
             pip.set_application(Some(&app));
         }
-        let w = pip.downgrade();
-        back.connect_clicked(move |_| {
-            if let Some(w) = w.upgrade() {
-                w.close();
-            }
-        });
-        let (this, v) = (Rc::downgrade(self), view.clone());
+        let p = popup.clone();
         pip.connect_close_request(move |_| {
-            if let Some(this) = this.upgrade() {
-                this.leave_pip(&v);
-            }
+            p.close();
             glib::Propagation::Proceed
         });
-        // Alt+P again: back to the tab
+        let w = pip.downgrade();
+        popup.connect_closed(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.destroy();
+            }
+        });
+        let this = Rc::downgrade(self);
+        pip.connect_destroy(move |pip| {
+            if let Some(this) = this.upgrade() {
+                this.pips.borrow_mut().retain(|(_, w)| w != pip);
+            }
+        });
+        // Alt+P again ends it
         let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
-        keys.connect_key_pressed(|c, key, _, state| {
+        let v = view.downgrade();
+        keys.connect_key_pressed(move |_, key, _, state| {
             if key.to_lower() == gtk::gdk::Key::p && state.contains(gtk::gdk::ModifierType::ALT_MASK) {
-                if let Some(w) = c.widget().and_then(|w| w.root()).and_downcast::<gtk::Window>() {
-                    w.close();
+                if let Some(v) = v.upgrade() {
+                    v.toggle_picture_in_picture(None);
                 }
                 return glib::Propagation::Stop;
             }
@@ -818,34 +816,21 @@ impl Inner {
         pip.present();
     }
 
-    /// Back in the tab (the window closed, or the page left).
-    fn leave_pip(self: &Rc<Self>, view: &WebView) {
-        let pip = {
-            let mut pips = self.pips.borrow_mut();
-            let Some(i) = pips.iter().position(|(v, _)| v == view) else { return };
-            pips.remove(i).1
-        };
-        pip.set_child(None::<&gtk::Widget>);
-        pip.destroy();
-        view.leave_picture_in_picture();
-        let holder = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.holder.clone());
-        if let Some(holder) = holder {
-            while let Some(c) = holder.first_child() {
-                holder.remove(&c);
-            }
-            holder.append(view);
+    /// Selects `view`'s tab and raises the window.
+    fn show_view(self: &Rc<Self>, view: &WebView) {
+        let page = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.page.clone());
+        if let Some(page) = page.filter(|p| self.tab_view.page_position(p) >= 0) {
+            self.tab_view.set_selected_page(&page);
         }
+        self.window.present();
     }
 
     fn on_view_closed(self: &Rc<Self>, view: &WebView) {
         // closed while in Picture-in-Picture: its window goes too
-        let pip = {
-            let mut pips = self.pips.borrow_mut();
-            pips.iter().position(|(v, _)| v == view).map(|i| pips.remove(i).1)
-        };
-        if let Some(pip) = pip {
-            pip.set_child(None::<&gtk::Widget>);
-            pip.destroy();
+        let pips: Vec<gtk::Window> =
+            self.pips.borrow().iter().filter(|(v, _)| v == view).map(|(_, w)| w.clone()).collect();
+        for pip in pips {
+            pip.close();
         }
         let tab = {
             let mut tabs = self.tabs.borrow_mut();
@@ -1369,6 +1354,11 @@ impl Inner {
     }
 
     fn sync_header(&self) {
+        // the Picture-in-Picture button lights up when there is a video
+        let pip = self.window.lookup_action("picture-in-picture").and_downcast::<gio::SimpleAction>();
+        if let Some(pip) = &pip {
+            pip.set_enabled(self.current().is_some_and(|v| v.has_video()));
+        }
         let Some(view) = self.current() else {
             self.window.set_title(Some("Browser"));
             return;
@@ -1388,4 +1378,13 @@ impl Inner {
         self.reload.set_icon_name(icon);
         self.reload.set_tooltip_text(Some(tip));
     }
+}
+
+/// A Picture-in-Picture window's size for a `width`×`height` video: about
+/// a quarter of a 1080p screen's width, as in other browsers.
+fn pip_size(width: i32, height: i32) -> (i32, i32) {
+    let (width, height) = (width.max(1) as f64, height.max(1) as f64);
+    let w = 480.0_f64;
+    let h = (w * height / width).clamp(140.0, 640.0);
+    (w as i32, h as i32)
 }

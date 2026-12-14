@@ -13,7 +13,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use cef::{ImplBrowser, ImplBrowserHost, ImplFrame};
+use cef::{ImplBrowser, ImplBrowserHost, ImplDictionaryValue, ImplFrame};
 use gtk::glib::subclass::Signal;
 use gtk::glib::translate::{FromGlib, IntoGlib};
 use gtk::prelude::*;
@@ -69,8 +69,16 @@ mod imp {
         #[property(get, set = Self::set_muted)]
         pub(super) muted: Cell<bool>,
         pub(super) audible_frames: RefCell<std::collections::HashSet<String>>,
-        /// The frame whose video is in Picture-in-Picture.
+        /// A video in the page has loaded: Picture-in-Picture can start.
+        #[property(get)]
+        pub(super) has_video: Cell<bool>,
+        /// A video of the page plays in a Picture-in-Picture window.
+        #[property(get)]
+        pub(super) is_picture_in_picture: Cell<bool>,
+        pub(super) video_frames: RefCell<std::collections::HashMap<String, cef::Frame>>,
+        /// The frame whose video is in Picture-in-Picture, and its window.
         pub(super) pip_frame: RefCell<Option<cef::Frame>>,
+        pub(super) pip_popup: glib::WeakRef<super::WebView>,
 
         pub(super) browser: RefCell<Option<cef::Browser>>,
         /// Pages in the in-memory private session (set before the browser starts).
@@ -131,8 +139,14 @@ mod imp {
                         .build(),
                     // A right-click: the menu is in take_context_menu().
                     Signal::builder("context-menu").build(),
-                    // The page asked for Picture-in-Picture (true) or to leave it.
-                    Signal::builder("picture-in-picture").param_types([bool::static_type()]).build(),
+                    // Picture-in-Picture: the popup showing the video, and its
+                    // width and height.
+                    Signal::builder("picture-in-picture-window")
+                        .param_types([super::WebView::static_type(), i32::static_type(), i32::static_type()])
+                        .build(),
+                    // The user wants to see this page (Picture-in-Picture's
+                    // "back to tab").
+                    Signal::builder("show-requested").build(),
                     // The browser is gone; the widget can be dropped.
                     Signal::builder("closed").build(),
                 ]
@@ -400,37 +414,119 @@ impl WebView {
         })
     }
 
-    /// The page asks to enter (true) or leave Picture-in-Picture; see pip.rs.
-    pub fn connect_picture_in_picture<F: Fn(&Self, bool) + 'static>(&self, f: F) -> glib::SignalHandlerId {
-        self.connect_local("picture-in-picture", false, move |values| {
+    /// A page's video went to Picture-in-Picture: `popup` shows it, to be
+    /// put in a small window (closing that ends it); the video is
+    /// `width`×`height`. See pip.rs.
+    pub fn connect_picture_in_picture_window<F: Fn(&Self, &Self, i32, i32) + 'static>(
+        &self,
+        f: F,
+    ) -> glib::SignalHandlerId {
+        self.connect_local("picture-in-picture-window", false, move |values| {
             let view = values[0].get::<Self>().expect("WebView");
-            f(&view, values[1].get::<bool>().expect("enter"));
+            let popup = values[1].get::<Self>().expect("popup");
+            f(&view, &popup, values[2].get().expect("width"), values[3].get().expect("height"));
+            None
+        })
+    }
+
+    /// The user wants this page shown (its tab selected, its window raised).
+    pub fn connect_show_requested<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("show-requested", false, move |values| {
+            f(&values[0].get::<Self>().expect("WebView"));
             None
         })
     }
 
     /// Picture-in-Picture for the page's video (the one playing `source`, or
-    /// the largest), or back out of it. `done` gets "on", "off" or "none".
-    pub fn toggle_picture_in_picture(&self, source: Option<&str>, done: impl FnOnce(String) + 'static) {
-        self.evaluate(&crate::pip::toggle_js(source), move |r| done(r.unwrap_or_default()));
-    }
-
-    /// Shows the page normally again after Picture-in-Picture.
-    pub fn leave_picture_in_picture(&self) {
-        if let Some(frame) = self.imp().pip_frame.take() {
-            crate::pip::send_exit(&frame);
-        }
-    }
-
-    pub(crate) fn picture_in_picture_request(&self, frame: cef::Frame, enter: bool) {
-        if enter {
-            // another frame's video was in Picture-in-Picture: it is replaced
-            let id = |f: &cef::Frame| cef::CefString::from(&f.identifier()).to_string();
-            if let Some(old) = self.imp().pip_frame.replace(Some(frame.clone())).filter(|old| id(old) != id(&frame)) {
-                crate::pip::send_exit(&old);
+    /// the largest), or back out of it.
+    pub fn toggle_picture_in_picture(&self, source: Option<&str>) {
+        let imp = self.imp();
+        let script = crate::pip::toggle_js(source);
+        let js = cef::CefString::from(script.as_str());
+        let host = self.host();
+        let run = |frame: &cef::Frame| {
+            // Opening the window needs a user gesture (Alt+P, a toolbar
+            // button are not page input): DevTools can give one, in the
+            // main frame
+            if let (true, Some(host), Some(mut params)) = (frame.is_main() == 1, &host, cef::dictionary_value_create())
+            {
+                params.set_string(Some(&"expression".into()), Some(&js));
+                params.set_bool(Some(&"userGesture".into()), 1);
+                if host.execute_dev_tools_method(0, Some(&"Runtime.evaluate".into()), Some(&mut params)) > 0 {
+                    return;
+                }
             }
+            frame.execute_java_script(Some(&js), Some(&"".into()), 0)
+        };
+        if imp.is_picture_in_picture.get() {
+            if let Some(frame) = imp.pip_frame.borrow().as_ref().filter(|f| f.is_valid() == 1) {
+                run(frame);
+                return;
+            }
+            self.close_picture_in_picture();
+            return;
         }
-        self.emit_by_name::<()>("picture-in-picture", &[&enter]);
+        let frames: Vec<cef::Frame> =
+            imp.video_frames.borrow().values().filter(|f| f.is_valid() == 1).cloned().collect();
+        if source.is_some() {
+            // the frame that has it says so
+            frames.iter().for_each(run);
+        } else if let Some(frame) = frames.iter().find(|f| f.is_main() == 1).or(frames.first()) {
+            run(frame);
+        }
+    }
+
+    fn close_picture_in_picture(&self) {
+        if let Some(popup) = self.imp().pip_popup.upgrade() {
+            popup.close();
+        }
+    }
+
+    /// A popup for Picture-in-Picture (its browser comes from the opener).
+    pub(crate) fn new_popup(private: bool) -> Self {
+        let view = Self::new();
+        view.imp().private.set(private);
+        view.imp().creating.set(true);
+        view
+    }
+
+    pub(crate) fn picture_in_picture_window(&self, popup: &Self, (width, height): (i32, i32)) {
+        // one at a time, as in other browsers
+        self.close_picture_in_picture();
+        self.imp().pip_popup.set(Some(popup));
+        self.emit_by_name::<()>("picture-in-picture-window", &[popup, &width, &height]);
+    }
+
+    pub(crate) fn pip_report(&self, frame: cef::Frame, what: &str) {
+        let imp = self.imp();
+        let id = cef::CefString::from(&frame.identifier()).to_string();
+        match what {
+            "video" => {
+                imp.video_frames.borrow_mut().insert(id, frame);
+            }
+            "gone" => {
+                imp.video_frames.borrow_mut().remove(&id);
+            }
+            "enter" => {
+                *imp.pip_frame.borrow_mut() = Some(frame);
+                self.set_bool(&imp.is_picture_in_picture, "is-picture-in-picture", true);
+            }
+            "exit" => {
+                imp.pip_frame.borrow_mut().take();
+                self.set_bool(&imp.is_picture_in_picture, "is-picture-in-picture", false);
+                self.close_picture_in_picture();
+            }
+            "back" => self.emit_by_name::<()>("show-requested", &[]),
+            _ => {}
+        }
+        let has = imp.video_frames.borrow().values().any(|f| f.is_valid() == 1);
+        self.set_bool(&imp.has_video, "has-video", has);
+    }
+
+    fn set_bool(&self, cell: &Cell<bool>, property: &str, value: bool) {
+        if cell.replace(value) != value {
+            self.notify(property);
+        }
     }
 
     pub fn connect_closed<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {
