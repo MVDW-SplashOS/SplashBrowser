@@ -290,10 +290,10 @@ wrap_load_handler! {
         }
 
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
-            if let (Some(view), Some(frame)) = (self.view.upgrade(), frame) {
-                if frame.is_main() == 1 {
-                    view.set_load_error(0, "", "");
-                }
+            if let (Some(view), Some(frame)) = (self.view.upgrade(), frame)
+                && frame.is_main() == 1
+            {
+                view.set_load_error(0, "", "");
             }
         }
 
@@ -310,11 +310,11 @@ wrap_load_handler! {
             if code == -3 {
                 return;
             }
-            if let (Some(view), Some(frame)) = (self.view.upgrade(), frame) {
-                if frame.is_main() == 1 {
-                    let text = error_text.map(|t| t.to_string()).unwrap_or_default();
-                    view.set_load_error(code, &failed_url.map(|u| u.to_string()).unwrap_or_default(), &text);
-                }
+            if let (Some(view), Some(frame)) = (self.view.upgrade(), frame)
+                && frame.is_main() == 1
+            {
+                let text = error_text.map(|t| t.to_string()).unwrap_or_default();
+                view.set_load_error(code, &failed_url.map(|u| u.to_string()).unwrap_or_default(), &text);
             }
         }
     }
