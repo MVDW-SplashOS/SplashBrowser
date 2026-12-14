@@ -16,6 +16,10 @@ use gtk::{gdk, gio, glib};
 use splash_engine::{StoreReply, StoreRequest, WebView};
 use splash_extensions::{Extension, Registry, Source};
 
+/// Google's Picture-in-Picture extension: its button runs the browser's own
+/// Picture-in-Picture.
+const PIP_EXTENSION: &str = "hkgfoiooedgoejojocmhlaklaeopbecg";
+
 /// The app action that restarts the browser (the app registers it).
 pub const RESTART_ACTION: &str = "app.restart";
 
@@ -395,43 +399,204 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
 
 // ---- toolbar ---------------------------------------------------------------
 
-/// A button per running extension with a toolbar action; its popup opens
-/// under it. `open_tab` opens an address in a new tab, `manage` the dialog.
+/// What clicking an extension's toolbar action does, given the widget its
+/// popup hangs from.
+fn action_handler(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc<dyn Fn(&gtk::Widget)> {
+    let action = e.manifest.action.clone().unwrap_or_default();
+    if let Some(popup) = action.popup {
+        let url = e.url(&popup);
+        return Rc::new(move |w| show_popup(w, &url));
+    }
+    if e.id == PIP_EXTENSION {
+        // it acts on Chrome's current tab, which CEF pages are not; the
+        // browser does the same itself
+        return Rc::new(|w| {
+            let _ = w.activate_action("win.picture-in-picture", None);
+        });
+    }
+    // Chrome tells the extension about the click (action.onClicked) and the
+    // current tab; CEF pages are not Chrome tabs
+    let (name, options) = (e.manifest.name.clone(), e.manifest.options_page.clone().map(|o| e.url(&o)));
+    Rc::new(move |w| {
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("“{name}” Has No Menu Here"))
+            .body(
+                "This extension's button acts on Chrome's current tab, which SplashBrowser cannot offer yet. \
+                 Its work on pages (content scripts) still runs.",
+            )
+            .build();
+        dialog.add_response("close", "Close");
+        if options.is_some() {
+            dialog.add_response("options", "Options");
+        }
+        let (o, options) = (open_tab.clone(), options.clone());
+        dialog.connect_response(Some("options"), move |_, _| {
+            if let Some(url) = &options {
+                o(url);
+            }
+        });
+        dialog.present(Some(w));
+    })
+}
+
+fn action_icon(e: &Extension, size: i32) -> gtk::Image {
+    let action = e.manifest.action.clone().unwrap_or_default();
+    let icon = action
+        .icon
+        .as_deref()
+        .map(|i| e.dir.join(i.trim_start_matches('/')))
+        .filter(|p| p.is_file())
+        .or_else(|| e.icon_path());
+    let image = match icon {
+        Some(path) => gtk::Image::from_file(path),
+        None => gtk::Image::from_icon_name("application-x-addon-symbolic"),
+    };
+    image.set_pixel_size(size);
+    image
+}
+
+fn action_title(e: &Extension) -> String {
+    let title = e.manifest.action.as_ref().map(|a| a.title.clone()).unwrap_or_default();
+    if e.id == PIP_EXTENSION {
+        "Picture-in-Picture (Alt+P)".into()
+    } else if title.is_empty() {
+        e.manifest.name.clone()
+    } else {
+        title
+    }
+}
+
+thread_local! {
+    static PIN_LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn set_pinned(id: &str, pinned: bool) {
+    if let Err(e) = registry().set_pinned(id, pinned) {
+        log::warn!("extension {id}: {e}");
+    }
+    let listeners: Vec<_> = PIN_LISTENERS.with_borrow(|l| l.clone());
+    for f in listeners {
+        f();
+    }
+}
+
+/// The toolbar's extension area: a button for each pinned extension, then
+/// the extensions menu (all running extensions, each with a pin). Pinning
+/// takes effect at once, in every window.
 pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Box {
     let row = gtk::Box::builder().spacing(2).build();
-    for e in loaded().into_iter().filter(|e| e.manifest.action.is_some()) {
-        let action = e.manifest.action.clone().unwrap_or_default();
-        let title = if action.title.is_empty() { e.manifest.name.clone() } else { action.title.clone() };
-        let icon = action
-            .icon
-            .as_deref()
-            .map(|i| e.dir.join(i.trim_start_matches('/')))
-            .filter(|p| p.is_file())
-            .or_else(|| e.icon_path());
-        let image = match icon {
-            Some(path) => gtk::Image::from_file(path),
-            None => gtk::Image::from_icon_name("application-x-addon-symbolic"),
-        };
-        image.set_pixel_size(16);
-        let button = gtk::Button::builder().child(&image).tooltip_text(&title).css_classes(["flat"]).build();
-        if let Some(popup) = action.popup {
-            let url = e.url(&popup);
-            button.connect_clicked(move |b| show_popup(b, &url));
-        } else if let Some(options) = &e.manifest.options_page {
-            let (o, url) = (open_tab.clone(), e.url(options));
-            button.connect_clicked(move |_| o(&url));
-        }
-        // right click: options, manage
-        let click = gtk::GestureClick::builder().button(3).build();
-        let (o, m, ext) = (open_tab.clone(), manage.clone(), e.clone());
-        click.connect_pressed(move |g, _, x, y| {
-            let Some(button) = g.widget() else { return };
-            extension_menu(&button, x, y, &ext, o.clone(), m.clone());
-        });
-        button.add_controller(click);
-        row.append(&button);
-    }
+    let fill: Rc<dyn Fn()> = {
+        let row = row.downgrade();
+        Rc::new(move || {
+            let Some(row) = row.upgrade() else { return };
+            while let Some(c) = row.first_child() {
+                row.remove(&c);
+            }
+            let running: Vec<Extension> = loaded().into_iter().filter(|e| e.manifest.action.is_some()).collect();
+            let registry = registry();
+            for e in running.iter().filter(|e| registry.is_pinned(&e.id)) {
+                row.append(&pinned_button(e, open_tab.clone(), manage.clone()));
+            }
+            if !loaded().is_empty() {
+                row.append(&extensions_menu(&running, open_tab.clone(), manage.clone()));
+            }
+        })
+    };
+    fill();
+    PIN_LISTENERS.with_borrow_mut(|l| l.push(fill));
     row
+}
+
+fn pinned_button(e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .child(&action_icon(e, 16))
+        .tooltip_text(action_title(e))
+        .css_classes(["flat"])
+        .build();
+    let run = action_handler(e, open_tab.clone());
+    button.connect_clicked(move |b| run(b.upcast_ref()));
+    // right click: options, unpin, manage
+    let click = gtk::GestureClick::builder().button(3).build();
+    let ext = e.clone();
+    click.connect_pressed(move |g, _, x, y| {
+        let Some(button) = g.widget() else { return };
+        extension_menu(&button, x, y, &ext, open_tab.clone(), manage.clone());
+    });
+    button.add_controller(click);
+    button
+}
+
+/// The puzzle piece: every running extension, click to use it, pin to keep
+/// it on the toolbar.
+fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::MenuButton {
+    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).width_request(280).build();
+    let button = gtk::MenuButton::builder()
+        .icon_name("application-x-addon-symbolic")
+        .tooltip_text("Extensions")
+        .css_classes(["flat"])
+        .build();
+    let popover = gtk::Popover::builder().child(&list).build();
+    button.set_popover(Some(&popover));
+    let heading = gtk::Label::builder().label("Extensions").xalign(0.0).css_classes(["heading"]).margin_start(6).margin_bottom(4).build();
+    list.append(&heading);
+    if running.is_empty() {
+        list.append(&gtk::Label::builder().label("None of them has a button").css_classes(["dim-label"]).margin_top(6).margin_bottom(6).build());
+    }
+    let registry = registry();
+    for e in running {
+        let row = gtk::Box::builder().spacing(4).build();
+        let content = gtk::Box::builder().spacing(8).build();
+        content.append(&action_icon(e, 16));
+        content.append(&gtk::Label::builder().label(&e.manifest.name).ellipsize(gtk::pango::EllipsizeMode::End).xalign(0.0).hexpand(true).build());
+        let open = gtk::Button::builder().child(&content).tooltip_text(action_title(e)).css_classes(["flat"]).hexpand(true).build();
+        let run = action_handler(e, open_tab.clone());
+        let (b, p) = (button.downgrade(), popover.downgrade());
+        open.connect_clicked(move |_| {
+            if let Some(p) = p.upgrade() {
+                p.popdown();
+            }
+            // a popup hangs from the menu button
+            if let Some(b) = b.upgrade() {
+                run(b.upcast_ref());
+            }
+        });
+        let pinned = registry.is_pinned(&e.id);
+        let pin = gtk::ToggleButton::builder()
+            .icon_name("view-pin-symbolic")
+            .active(pinned)
+            .tooltip_text(if pinned { "Unpin" } else { "Pin to Toolbar" })
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build();
+        let id = e.id.clone();
+        let p = popover.downgrade();
+        pin.connect_toggled(move |t| {
+            let id = id.clone();
+            let active = t.is_active();
+            if let Some(p) = p.upgrade() {
+                p.popdown();
+            }
+            // the menu is rebuilt: not from inside its own signal
+            glib::idle_add_local_once(move || set_pinned(&id, active));
+        });
+        row.append(&open);
+        row.append(&pin);
+        list.append(&row);
+    }
+    list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let manage_button = gtk::Button::builder().label("Manage Extensions").css_classes(["flat"]).build();
+    if let Some(l) = manage_button.child().and_downcast::<gtk::Label>() {
+        l.set_xalign(0.0);
+    }
+    let p = popover.downgrade();
+    manage_button.connect_clicked(move |_| {
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+        manage();
+    });
+    list.append(&manage_button);
+    button
 }
 
 fn extension_menu(button: &gtk::Widget, x: f64, y: f64, e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) {
@@ -447,6 +612,11 @@ fn extension_menu(button: &gtk::Widget, x: f64, y: f64, e: &Extension, open_tab:
         let url = e.url(options);
         add("Options", "options", Box::new(move || open_tab(&url)));
     }
+    let id = e.id.clone();
+    add("Unpin", "unpin", Box::new(move || {
+        let id = id.clone();
+        glib::idle_add_local_once(move || set_pinned(&id, false));
+    }));
     add("Manage Extensions", "manage", Box::new(move || manage()));
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("ext", Some(&actions));
@@ -465,7 +635,7 @@ const POPUP_MAX: (i32, i32) = (800, 600);
 const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document.body || d; \
     return Math.ceil(Math.max(d.scrollWidth, b.scrollWidth)) + 'x' + Math.ceil(Math.max(d.scrollHeight, b.scrollHeight)); })()";
 
-fn show_popup(button: &gtk::Button, url: &str) {
+fn show_popup(button: &gtk::Widget, url: &str) {
     let view = WebView::new();
     view.set_size_request(320, 240);
     let popover = gtk::Popover::builder().child(&view).build();

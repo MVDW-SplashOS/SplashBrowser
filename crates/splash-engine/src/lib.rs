@@ -32,6 +32,7 @@ mod runtime;
 mod selftest;
 mod store;
 mod media;
+mod pip;
 mod webview;
 
 pub use adblock::set_content_blocking;

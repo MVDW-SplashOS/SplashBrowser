@@ -112,6 +112,7 @@ wrap_client! {
             let Some(message) = message else { return 0 };
             (crate::query::on_browser_message(message)
                 || crate::media::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
+                || crate::pip::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::store::on_browser_message(self.view.upgrade(), frame, message)) as _
         }
     }

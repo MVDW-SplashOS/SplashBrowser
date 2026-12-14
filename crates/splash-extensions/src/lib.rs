@@ -211,6 +211,19 @@ impl Registry {
         Ok(Extension { id, source: Source::Folder(dir.clone()), enabled: true, dir, manifest })
     }
 
+    /// Pinned extensions have a button of their own on the toolbar; the
+    /// others are in the extensions menu (as in Chrome; new ones unpinned).
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e["id"] == id && e["pinned"].as_bool() == Some(true))
+    }
+
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<(), String> {
+        for e in self.entries.iter_mut().filter(|e| e["id"] == id) {
+            e["pinned"] = pinned.into();
+        }
+        self.save()
+    }
+
     pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
         for e in self.entries.iter_mut().filter(|e| e["id"] == id) {
             e["enabled"] = enabled.into();
@@ -407,6 +420,9 @@ mod tests {
         assert!(!root.join(&id).join("update").exists());
         assert_eq!(Registry::open(&root).get(&id).unwrap().manifest.version, "1.0");
 
+        assert!(!reg.is_pinned(&id));
+        reg.set_pinned(&id, true).unwrap();
+        assert!(Registry::open(&root).is_pinned(&id));
         reg.set_enabled(&id, false).unwrap();
         assert!(Registry::open(&root).load_paths().is_empty());
         reg.remove(&id).unwrap();

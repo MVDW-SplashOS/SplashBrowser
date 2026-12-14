@@ -69,6 +69,8 @@ mod imp {
         #[property(get, set = Self::set_muted)]
         pub(super) muted: Cell<bool>,
         pub(super) audible_frames: RefCell<std::collections::HashSet<String>>,
+        /// The frame whose video is in Picture-in-Picture.
+        pub(super) pip_frame: RefCell<Option<cef::Frame>>,
 
         pub(super) browser: RefCell<Option<cef::Browser>>,
         /// Pages in the in-memory private session (set before the browser starts).
@@ -127,6 +129,8 @@ mod imp {
                     Signal::builder("new-tab-requested").param_types([String::static_type(), bool::static_type()]).build(),
                     // A right-click: the menu is in take_context_menu().
                     Signal::builder("context-menu").build(),
+                    // The page asked for Picture-in-Picture (true) or to leave it.
+                    Signal::builder("picture-in-picture").param_types([bool::static_type()]).build(),
                     // The browser is gone; the widget can be dropped.
                     Signal::builder("closed").build(),
                 ]
@@ -392,6 +396,39 @@ impl WebView {
             f(&view, &uri, select);
             None
         })
+    }
+
+    /// The page asks to enter (true) or leave Picture-in-Picture; see pip.rs.
+    pub fn connect_picture_in_picture<F: Fn(&Self, bool) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("picture-in-picture", false, move |values| {
+            let view = values[0].get::<Self>().expect("WebView");
+            f(&view, values[1].get::<bool>().expect("enter"));
+            None
+        })
+    }
+
+    /// Picture-in-Picture for the page's video (the one playing `source`, or
+    /// the largest), or back out of it. `done` gets "on", "off" or "none".
+    pub fn toggle_picture_in_picture(&self, source: Option<&str>, done: impl FnOnce(String) + 'static) {
+        self.evaluate(&crate::pip::toggle_js(source), move |r| done(r.unwrap_or_default()));
+    }
+
+    /// Shows the page normally again after Picture-in-Picture.
+    pub fn leave_picture_in_picture(&self) {
+        if let Some(frame) = self.imp().pip_frame.take() {
+            crate::pip::send_exit(&frame);
+        }
+    }
+
+    pub(crate) fn picture_in_picture_request(&self, frame: cef::Frame, enter: bool) {
+        if enter {
+            // another frame's video was in Picture-in-Picture: it is replaced
+            let id = |f: &cef::Frame| cef::CefString::from(&f.identifier()).to_string();
+            if let Some(old) = self.imp().pip_frame.replace(Some(frame.clone())).filter(|old| id(old) != id(&frame)) {
+                crate::pip::send_exit(&old);
+            }
+        }
+        self.emit_by_name::<()>("picture-in-picture", &[&enter]);
     }
 
     pub fn connect_closed<F: Fn(&Self) + 'static>(&self, f: F) -> glib::SignalHandlerId {

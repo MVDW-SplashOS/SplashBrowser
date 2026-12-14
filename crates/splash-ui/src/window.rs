@@ -51,6 +51,8 @@ struct Tab {
     id: TabId,
     page: adw::TabPage,
     view: WebView,
+    /// The page's child; the view leaves it for Picture-in-Picture.
+    holder: gtk::Box,
     group: Option<GroupId>,
 }
 
@@ -78,6 +80,8 @@ struct Inner {
     menu_page: RefCell<Option<adw::TabPage>>,
     /// Set while the window itself moves tabs (not the user dragging).
     reordering: Cell<bool>,
+    /// Views in their Picture-in-Picture window.
+    pips: RefCell<Vec<(WebView, gtk::Window)>>,
     prefs: Prefs,
     /// A private window: its pages are in the private session.
     private: bool,
@@ -201,6 +205,7 @@ impl BrowserWindow {
             parking: adw::TabView::new(),
             menu_page: RefCell::new(None),
             reordering: Cell::new(false),
+            pips: RefCell::new(Vec::new()),
             prefs: prefs.clone(),
             private,
             closing: Cell::new(false),
@@ -302,6 +307,20 @@ impl Inner {
         // the browser's settings are a page of SplashOS Settings
         ui::action(app, w, "win", "settings", &["<Control>comma"], prefs::open_in_settings);
         ui::action(app, w, "win", "focus-address", &["<Control>l", "F6"], with(|s| s.focus_address()));
+        // the page's video in a small window of its own (Alt+P, as the
+        // Google Picture-in-Picture extension in Chrome)
+        ui::action(
+            app,
+            w,
+            "win",
+            "picture-in-picture",
+            &["<Alt>p"],
+            with(|s| {
+                if let Some(v) = s.current() {
+                    v.toggle_picture_in_picture(None, |_| {});
+                }
+            }),
+        );
         ui::action(
             app,
             w,
@@ -543,9 +562,22 @@ impl Inner {
     fn add_tab(self: &Rc<Self>, uri: &str, select: bool) -> TabId {
         let id = TabId::next();
         let view = if self.private { WebView::new_private() } else { WebView::new() };
-        let page = self.tab_view.append(&view);
+        view.set_vexpand(true);
+        let holder = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        holder.append(&view);
+        let page = self.tab_view.append(&holder);
         page.set_title(NEW_TAB_TITLE);
-        self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), group: None });
+        self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), holder, group: None });
+
+        let this = Rc::downgrade(self);
+        view.connect_picture_in_picture(move |view, enter| {
+            let Some(this) = this.upgrade() else { return };
+            if enter {
+                this.enter_pip(view);
+            } else {
+                this.leave_pip(view);
+            }
+        });
 
         let this = Rc::downgrade(self);
         view.connect_title_notify(glib::clone!(
@@ -728,7 +760,91 @@ impl Inner {
         }
     }
 
+    // ---- Picture-in-Picture ------------------------------------------------
+
+    /// The page showed only its video (pip.rs): the view moves to a small
+    /// window of its own, the tab shows where it went.
+    fn enter_pip(self: &Rc<Self>, view: &WebView) {
+        if self.pips.borrow().iter().any(|(v, _)| v == view) {
+            return;
+        }
+        let Some(holder) = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.holder.clone()) else { return };
+        let back = gtk::Button::builder().label("Back to Tab").halign(gtk::Align::Center).css_classes(["pill"]).build();
+        let placeholder = adw::StatusPage::builder()
+            .icon_name("view-restore-symbolic")
+            .title("Playing in Picture-in-Picture")
+            .child(&back)
+            .vexpand(true)
+            .build();
+        holder.remove(view);
+        holder.append(&placeholder);
+        let pip = gtk::Window::builder()
+            .title(format!("{} — Picture-in-Picture", view.title()))
+            .default_width(480)
+            .default_height(270)
+            .child(view)
+            .build();
+        if let Some(app) = self.window.application() {
+            pip.set_application(Some(&app));
+        }
+        let w = pip.downgrade();
+        back.connect_clicked(move |_| {
+            if let Some(w) = w.upgrade() {
+                w.close();
+            }
+        });
+        let (this, v) = (Rc::downgrade(self), view.clone());
+        pip.connect_close_request(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.leave_pip(&v);
+            }
+            glib::Propagation::Proceed
+        });
+        // Alt+P again: back to the tab
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        keys.connect_key_pressed(|c, key, _, state| {
+            if key.to_lower() == gtk::gdk::Key::p && state.contains(gtk::gdk::ModifierType::ALT_MASK) {
+                if let Some(w) = c.widget().and_then(|w| w.root()).and_downcast::<gtk::Window>() {
+                    w.close();
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        pip.add_controller(keys);
+        self.pips.borrow_mut().push((view.clone(), pip.clone()));
+        pip.present();
+    }
+
+    /// Back in the tab (the window closed, or the page left).
+    fn leave_pip(self: &Rc<Self>, view: &WebView) {
+        let pip = {
+            let mut pips = self.pips.borrow_mut();
+            let Some(i) = pips.iter().position(|(v, _)| v == view) else { return };
+            pips.remove(i).1
+        };
+        pip.set_child(None::<&gtk::Widget>);
+        pip.destroy();
+        view.leave_picture_in_picture();
+        let holder = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.holder.clone());
+        if let Some(holder) = holder {
+            while let Some(c) = holder.first_child() {
+                holder.remove(&c);
+            }
+            holder.append(view);
+        }
+    }
+
     fn on_view_closed(self: &Rc<Self>, view: &WebView) {
+        // closed while in Picture-in-Picture: its window goes too
+        let pip = {
+            let mut pips = self.pips.borrow_mut();
+            pips.iter().position(|(v, _)| v == view).map(|i| pips.remove(i).1)
+        };
+        if let Some(pip) = pip {
+            pip.set_child(None::<&gtk::Widget>);
+            pip.destroy();
+        }
         let tab = {
             let mut tabs = self.tabs.borrow_mut();
             let Some(i) = tabs.iter().position(|t| &t.view == view) else { return };

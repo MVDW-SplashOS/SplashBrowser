@@ -28,9 +28,15 @@ brings the open pages back. Installed extensions are in
 `registry.json`. Menu → Extensions turns them on and off, removes them, adds
 one from a store link or ID, or loads an unpacked folder. Store extensions are
 checked for updates once a day; an update is used from the next start
-(`SPLASH_NO_EXTENSION_UPDATES` turns this off). Extensions with a toolbar
-action get a button next to the menu that opens their popup. They do not run
-in private windows.
+(`SPLASH_NO_EXTENSION_UPDATES` turns this off). The puzzle-piece button lists the
+running extensions; pin one to give it a button of its own on the toolbar
+(new ones start unpinned, as in Chrome). They do not run in private windows.
+
+Picture-in-Picture is the browser's own: Chromium's needs browser windows a
+windowless CEF lacks, so `requestPictureInPicture()` (from pages or extension
+content scripts) moves the tab's view into a small window showing only the
+video (`splash-engine/src/pip.rs`). Alt+P or a video's right-click menu does it
+too, and so does the Google Picture-in-Picture extension's button.
 
 The store's buttons call Chrome's installer, which shows Chrome's own dialogs
 and crashes a windowless browser; `splash-engine/src/store.rs` routes those
@@ -154,7 +160,10 @@ in `UBLOCK_VERSION`.
 - dmabuf frames from CEF are unverified (the development VM has no GPU), so
   CPU frames are used there. Test on real hardware.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
-- Extensions: popups see themselves as the current tab, so popups that act on
+- Extensions: CEF pages are not Chrome tabs, so `chrome.tabs`,
+  `chrome.scripting` on a tab and `action.onClicked` don't reach them; buttons
+  without a popup say so (the Google Picture-in-Picture one is mapped to the
+  built-in feature). Popups see themselves as the current tab, so popups that act on
   the page ("not a website" in uBlock Origin Lite) don't know it. Extension
   APIs that open Chrome windows or dialogs (`chrome.windows`, permission
   requests) are unsupported. `chrome://extensions` does not load.
