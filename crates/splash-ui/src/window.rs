@@ -7,6 +7,8 @@
 //!       AdwTabView    one splash_engine::WebView per page
 //!
 //! Tabs on top, in the title bar, as in Chrome: they stay shown with one tab.
+//! Tab groups (tab_groups.rs) have their chips at the start of the tab bar;
+//! a collapsed group's tabs wait in a second, hidden AdwTabView.
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -19,6 +21,7 @@ use splash_engine::WebView;
 use crate::prefs::{self, Prefs};
 use crate::bookmarks::{self, Target};
 use crate::context_menu::{self, Command};
+use crate::tab_groups::{self, Edit, Group, GroupId};
 use crate::{address, downloads, extensions, ui};
 
 /// App actions the windows use (registered by the app, which owns windows):
@@ -48,6 +51,7 @@ struct Tab {
     id: TabId,
     page: adw::TabPage,
     view: WebView,
+    group: Option<GroupId>,
 }
 
 struct Inner {
@@ -62,6 +66,18 @@ struct Inner {
     nav: gtk::Box,
     menu_button: gtk::MenuButton,
     tabs: RefCell<Vec<Tab>>,
+    groups: RefCell<Vec<Group>>,
+    /// Groups made so far in this window (picks the next color).
+    groups_made: Cell<usize>,
+    /// The group chips, at the start of the tab bar.
+    chips: gtk::Box,
+    chips_pending: Cell<bool>,
+    /// Holds the tabs of collapsed groups; never shown.
+    parking: adw::TabView,
+    /// The tab whose right-click menu is open.
+    menu_page: RefCell<Option<adw::TabPage>>,
+    /// Set while the window itself moves tabs (not the user dragging).
+    reordering: Cell<bool>,
     prefs: Prefs,
     /// A private window: its pages are in the private session.
     private: bool,
@@ -124,8 +140,10 @@ impl BrowserWindow {
         nav.append(&menu_button);
 
         let tab_view = adw::TabView::new();
+        let chips = gtk::Box::builder().spacing(2).margin_start(4).visible(false).build();
         let tab_bar = adw::TabBar::builder()
             .view(&tab_view)
+            .start_action_widget(&chips)
             .autohide(false)
             .expand_tabs(false)
             .hexpand(true)
@@ -176,6 +194,13 @@ impl BrowserWindow {
             forward,
             reload,
             tabs: RefCell::new(Vec::new()),
+            groups: RefCell::new(Vec::new()),
+            groups_made: Cell::new(0),
+            chips,
+            chips_pending: Cell::new(false),
+            parking: adw::TabView::new(),
+            menu_page: RefCell::new(None),
+            reordering: Cell::new(false),
             prefs: prefs.clone(),
             private,
             closing: Cell::new(false),
@@ -202,11 +227,13 @@ impl BrowserWindow {
         self.inner.private
     }
 
-    /// The pages open in this window, in tab order.
+    /// The pages open in this window, in tab order (collapsed groups last).
     pub fn uris(&self) -> Vec<String> {
-        let tv = &self.inner.tab_view;
+        let (tv, parked) = (&self.inner.tab_view, &self.inner.parking);
         (0..tv.n_pages())
-            .filter_map(|i| self.inner.tab_for_page(&tv.nth_page(i)))
+            .map(|i| tv.nth_page(i))
+            .chain((0..parked.n_pages()).map(|i| parked.nth_page(i)))
+            .filter_map(|page| self.inner.tab_for_page(&page))
             .map(|v| v.uri())
             .filter(|u| !u.is_empty() && u != "about:blank")
             .collect()
@@ -220,6 +247,7 @@ pub fn style_private_windows() {
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
          .private-label { font-weight: bold; padding: 0 10px; }",
     );
+    tab_groups::style();
 }
 
 impl Inner {
@@ -406,6 +434,8 @@ impl Inner {
             }
         });
 
+        self.connect_tab_menu();
+
         let this = Rc::downgrade(self);
         self.tab_view.connect_selected_page_notify(move |_| {
             if let Some(this) = this.upgrade() {
@@ -436,6 +466,7 @@ impl Inner {
                 return glib::Propagation::Proceed;
             }
             this.closing.set(true);
+            this.expand_all();
             let pages: Vec<adw::TabPage> = this.tabs.borrow().iter().map(|t| t.page.clone()).collect();
             for page in pages {
                 this.tab_view.close_page(&page);
@@ -449,7 +480,7 @@ impl Inner {
         let view = if self.private { WebView::new_private() } else { WebView::new() };
         let page = self.tab_view.append(&view);
         page.set_title(NEW_TAB_TITLE);
-        self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone() });
+        self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), group: None });
 
         let this = Rc::downgrade(self);
         view.connect_title_notify(glib::clone!(
@@ -480,9 +511,9 @@ impl Inner {
             );
         }
         let this = Rc::downgrade(self);
-        view.connect_new_tab_requested(move |_, uri| {
+        view.connect_new_tab_requested(move |opener, uri| {
             if let Some(this) = this.upgrade() {
-                this.add_tab(uri, true);
+                this.add_tab_from(opener, uri, true);
             }
         });
         let this = Rc::downgrade(self);
@@ -565,7 +596,7 @@ impl Inner {
         let app = self.window.application();
         match command {
             Command::NewTab(uri) => {
-                self.add_tab(&uri, false);
+                self.add_tab_from(view, &uri, false);
             }
             Command::NewWindow(uri) => {
                 if let Some(app) = app {
@@ -585,17 +616,447 @@ impl Inner {
         }
     }
 
-    fn on_view_closed(&self, view: &WebView) {
+    fn on_view_closed(self: &Rc<Self>, view: &WebView) {
         let tab = {
             let mut tabs = self.tabs.borrow_mut();
             let Some(i) = tabs.iter().position(|t| &t.view == view) else { return };
             tabs.remove(i)
         };
-        self.tab_view.close_page_finish(&tab.page, true);
+        let parked = (0..self.parking.n_pages()).any(|i| self.parking.nth_page(i) == tab.page);
+        if parked {
+            // a page in a collapsed group closed itself (window.close())
+            self.parking.close_page(&tab.page);
+        } else {
+            self.tab_view.close_page_finish(&tab.page, true);
+        }
         // Closing the last tab closes the window, as in other browsers.
         if self.tabs.borrow().is_empty() {
             self.window.destroy();
+            return;
         }
+        // the last open tab went, with groups collapsed: show them
+        if self.tab_view.n_pages() == 0 && !self.closing.get() {
+            self.expand_all();
+        }
+        self.groups_changed();
+    }
+
+    // ---- tab groups --------------------------------------------------------
+
+    /// A new tab opened from `opener` (a link) joins the opener's group.
+    fn add_tab_from(self: &Rc<Self>, opener: &WebView, uri: &str, select: bool) -> TabId {
+        let group = self.tabs.borrow().iter().find(|t| &t.view == opener).and_then(|t| t.group);
+        let id = self.add_tab(uri, select);
+        if let Some(group) = group {
+            self.set_group(&self.page_of(id), Some(group));
+        }
+        id
+    }
+
+    fn page_of(&self, id: TabId) -> adw::TabPage {
+        self.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.page.clone()).expect("tab")
+    }
+
+    fn group_of(&self, page: &adw::TabPage) -> Option<GroupId> {
+        self.tabs.borrow().iter().find(|t| &t.page == page).and_then(|t| t.group)
+    }
+
+    fn group(&self, id: GroupId) -> Option<Group> {
+        self.groups.borrow().iter().find(|g| g.id == id).cloned()
+    }
+
+    /// The group's tabs, in order (in the tab bar, or parked when collapsed).
+    fn members(&self, id: GroupId) -> Vec<adw::TabPage> {
+        let tv = if self.group(id).is_some_and(|g| g.collapsed.is_some()) { &self.parking } else { &self.tab_view };
+        (0..tv.n_pages()).map(|i| tv.nth_page(i)).filter(|p| self.group_of(p) == Some(id)).collect()
+    }
+
+    fn move_page(&self, page: &adw::TabPage, position: i32) {
+        self.reordering.set(true);
+        self.tab_view.reorder_page(page, position);
+        self.reordering.set(false);
+    }
+
+    /// Puts `page` in a group (next to its other tabs) or takes it out.
+    fn set_group(self: &Rc<Self>, page: &adw::TabPage, group: Option<GroupId>) {
+        if let Some(id) = group {
+            self.expand(id);
+            if page.is_pinned() {
+                self.tab_view.set_page_pinned(page, false);
+            }
+            let others: Vec<_> = self.members(id).into_iter().filter(|p| p != page).collect();
+            if let Some(last) = others.last() {
+                let (at, last) = (self.tab_view.page_position(page), self.tab_view.page_position(last));
+                self.move_page(page, if at > last { last + 1 } else { last });
+            }
+        }
+        self.place_in_group(page, group);
+    }
+
+    /// Group membership only (the tab stays where it is).
+    fn place_in_group(self: &Rc<Self>, page: &adw::TabPage, group: Option<GroupId>) {
+        if let Some(tab) = self.tabs.borrow_mut().iter_mut().find(|t| &t.page == page) {
+            tab.group = group;
+        }
+        let color = group.and_then(|id| self.group(id)).map(|g| g.color);
+        page.set_indicator_icon(color.map(tab_groups::dot).as_ref());
+        page.set_indicator_tooltip(&group.and_then(|id| self.group(id)).map(|g| g.name).unwrap_or_default());
+        self.groups_changed();
+    }
+
+    fn new_group(self: &Rc<Self>, page: &adw::TabPage) {
+        let id = self.groups.borrow().iter().map(|g| g.id).max().unwrap_or(0) + 1;
+        let color = tab_groups::Color::nth(self.groups_made.get());
+        self.groups_made.set(self.groups_made.get() + 1);
+        self.groups.borrow_mut().push(Group { id, name: String::new(), color, collapsed: None });
+        self.set_group(page, Some(id));
+        // name it right away, as in Chrome
+        let this = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(this) = this.upgrade() else { return };
+            this.rebuild_chips();
+            if let Some(chip) = this.chip(id) {
+                this.edit_group(&chip, id);
+            }
+        });
+    }
+
+    fn chip(&self, id: GroupId) -> Option<gtk::Widget> {
+        let mut child = self.chips.first_child();
+        while let Some(c) = child {
+            if c.widget_name() == format!("group-{id}") {
+                return Some(c);
+            }
+            child = c.next_sibling();
+        }
+        None
+    }
+
+    fn collapse(self: &Rc<Self>, id: GroupId) {
+        let members = self.members(id);
+        let Some(first) = members.first() else { return };
+        if self.group(id).is_none_or(|g| g.collapsed.is_some()) {
+            return;
+        }
+        let at = self.tab_view.page_position(first);
+        // leave the group's tabs for the nearest other tab, or a new one
+        if self.tab_view.selected_page().is_some_and(|p| members.contains(&p)) {
+            let n = self.tab_view.n_pages();
+            let after = at + members.len() as i32;
+            let other = if after < n {
+                Some(self.tab_view.nth_page(after))
+            } else if at > 0 {
+                Some(self.tab_view.nth_page(at - 1))
+            } else {
+                None
+            };
+            match other {
+                Some(p) => self.tab_view.set_selected_page(&p),
+                None => {
+                    self.add_tab(&self.prefs.start_page(), true);
+                }
+            }
+        }
+        for page in &members {
+            self.tab_view.transfer_page(page, &self.parking, self.parking.n_pages());
+        }
+        if let Some(g) = self.groups.borrow_mut().iter_mut().find(|g| g.id == id) {
+            g.collapsed = Some(at as u32);
+        }
+        self.groups_changed();
+    }
+
+    fn expand(self: &Rc<Self>, id: GroupId) {
+        let pages = self.members(id);
+        let Some(at) = self.groups.borrow_mut().iter_mut().find(|g| g.id == id).and_then(|g| g.collapsed.take()) else {
+            return;
+        };
+        let selected = self.tab_view.selected_page();
+        let start = (at as i32).min(self.tab_view.n_pages());
+        for (position, page) in (start..).zip(&pages) {
+            self.parking.transfer_page(page, &self.tab_view, position);
+        }
+        if let Some(p) = selected {
+            self.tab_view.set_selected_page(&p);
+        }
+        self.groups_changed();
+    }
+
+    fn expand_all(self: &Rc<Self>) {
+        let ids: Vec<_> = self.groups.borrow().iter().map(|g| g.id).collect();
+        for id in ids {
+            self.expand(id);
+        }
+    }
+
+    fn ungroup(self: &Rc<Self>, id: GroupId) {
+        self.expand(id);
+        for page in self.members(id) {
+            self.place_in_group(&page, None);
+        }
+    }
+
+    fn close_group(self: &Rc<Self>, id: GroupId) {
+        self.expand(id);
+        for page in self.members(id) {
+            self.tab_view.close_page(&page);
+        }
+    }
+
+    fn edit_group(self: &Rc<Self>, chip: &gtk::Widget, id: GroupId) {
+        let Some(group) = self.group(id) else { return };
+        let this = Rc::downgrade(self);
+        let chip_weak = chip.downgrade();
+        tab_groups::editor(
+            chip,
+            &group,
+            Rc::new(move |edit| {
+                let Some(this) = this.upgrade() else { return };
+                match edit {
+                    Edit::Rename(name) => {
+                        if let Some(g) = this.groups.borrow_mut().iter_mut().find(|g| g.id == id) {
+                            g.name = name.clone();
+                        }
+                        for page in this.members(id) {
+                            page.set_indicator_tooltip(&name);
+                        }
+                        this.groups_changed();
+                    }
+                    Edit::Recolor(color) => {
+                        let Some(old) = this.group(id).map(|g| g.color) else { return };
+                        if let Some(g) = this.groups.borrow_mut().iter_mut().find(|g| g.id == id) {
+                            g.color = color;
+                        }
+                        for page in this.members(id) {
+                            page.set_indicator_icon(Some(&tab_groups::dot(color)));
+                        }
+                        // the chip is the editor's parent: restyle it in place
+                        if let Some(chip) = chip_weak.upgrade() {
+                            chip.remove_css_class(&format!("group-{}", old.name().to_lowercase()));
+                            chip.add_css_class(&format!("group-{}", color.name().to_lowercase()));
+                        }
+                    }
+                    Edit::NewTab => {
+                        let tab = this.add_tab(&this.prefs.start_page(), true);
+                        this.set_group(&this.page_of(tab), Some(id));
+                        this.focus_address();
+                    }
+                    Edit::Ungroup => this.ungroup(id),
+                    Edit::Close => this.close_group(id),
+                }
+            }),
+        );
+    }
+
+    /// Drops empty groups and redraws the chips (when idle: a chip may be
+    /// the parent of the editor that caused the change).
+    fn groups_changed(self: &Rc<Self>) {
+        let used: Vec<GroupId> = self.tabs.borrow().iter().filter_map(|t| t.group).collect();
+        self.groups.borrow_mut().retain(|g| used.contains(&g.id));
+        if self.chips_pending.replace(true) {
+            return;
+        }
+        let this = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(this) = this.upgrade() {
+                this.rebuild_chips();
+            }
+        });
+    }
+
+    fn rebuild_chips(self: &Rc<Self>) {
+        self.chips_pending.set(false);
+        while let Some(c) = self.chips.first_child() {
+            self.chips.remove(&c);
+        }
+        let mut groups = self.groups.borrow().clone();
+        let place = |g: &Group| match g.collapsed {
+            Some(at) => at as f64 - 0.5,
+            None => self.members(g.id).first().map_or(f64::MAX, |p| self.tab_view.page_position(p) as f64),
+        };
+        groups.sort_by(|a, b| place(a).total_cmp(&place(b)));
+        for g in &groups {
+            let count = self.tabs.borrow().iter().filter(|t| t.group == Some(g.id)).count();
+            let chip = tab_groups::chip(g, count);
+            chip.set_widget_name(&format!("group-{}", g.id));
+            let (this, id) = (Rc::downgrade(self), g.id);
+            chip.connect_clicked(move |_| {
+                let Some(this) = this.upgrade() else { return };
+                if this.group(id).is_some_and(|g| g.collapsed.is_some()) {
+                    this.expand(id);
+                } else {
+                    this.collapse(id);
+                }
+            });
+            let menu = gtk::GestureClick::builder().button(3).build();
+            let this = Rc::downgrade(self);
+            menu.connect_pressed(move |gesture, _, _, _| {
+                let (Some(this), Some(chip)) = (this.upgrade(), gesture.widget()) else { return };
+                this.edit_group(&chip, id);
+            });
+            chip.add_controller(menu);
+            self.chips.append(&chip);
+        }
+        self.chips.set_visible(!groups.is_empty());
+    }
+
+    /// A tab the user dragged: into the middle of a group, it joins it; out
+    /// of its own group's tabs, it leaves it (a group's only tab takes the
+    /// group along).
+    fn on_tab_dragged(self: &Rc<Self>, page: &adw::TabPage, position: i32) {
+        if self.reordering.get() || page.is_pinned() {
+            return;
+        }
+        let tv = &self.tab_view;
+        let at = |i: i32| (i >= 0 && i < tv.n_pages()).then(|| tv.nth_page(i)).and_then(|p| self.group_of(&p));
+        let (own, left, right) = (self.group_of(page), at(position - 1), at(position + 1));
+        let new = if own.is_some() && (own == left || own == right) {
+            own
+        } else if left.is_some() && left == right {
+            left
+        } else if own.is_some() && self.members(own.unwrap_or_default()).len() == 1 {
+            own
+        } else {
+            None
+        };
+        if new != own {
+            self.place_in_group(page, new);
+        } else {
+            self.groups_changed();
+        }
+    }
+
+    /// The tabs' right-click menu (rebuilt for the tab it opens on).
+    fn connect_tab_menu(self: &Rc<Self>) {
+        let actions = gio::SimpleActionGroup::new();
+        type TabAction = Box<dyn Fn(&Rc<Inner>, &adw::TabPage, Option<&glib::Variant>)>;
+        let add = |name: &str, param: Option<&glib::VariantTy>, f: TabAction| {
+            let action = gio::SimpleAction::new(name, param);
+            let this = Rc::downgrade(self);
+            action.connect_activate(move |_, arg| {
+                let Some(this) = this.upgrade() else { return };
+                let Some(page) = this.menu_page.borrow().clone() else { return };
+                if this.tab_for_page(&page).is_some() {
+                    f(&this, &page, arg);
+                }
+            });
+            actions.add_action(&action);
+        };
+        add("new-right", None, Box::new(|s, page, _| {
+            let group = s.group_of(page);
+            let at = s.tab_view.page_position(page);
+            let tab = s.add_tab(&s.prefs.start_page(), true);
+            let new = s.page_of(tab);
+            s.move_page(&new, at + 1);
+            s.place_in_group(&new, group);
+            s.focus_address();
+        }));
+        add("reload", None, Box::new(|s, page, _| {
+            if let Some(v) = s.tab_for_page(page) {
+                v.reload();
+            }
+        }));
+        add("duplicate", None, Box::new(|s, page, _| {
+            let Some(view) = s.tab_for_page(page) else { return };
+            let (group, at) = (s.group_of(page), s.tab_view.page_position(page));
+            let tab = s.add_tab(&view.uri(), true);
+            let new = s.page_of(tab);
+            s.move_page(&new, at + 1);
+            s.place_in_group(&new, group);
+        }));
+        add("pin", None, Box::new(|s, page, _| {
+            if !page.is_pinned() && s.group_of(page).is_some() {
+                s.place_in_group(page, None);
+            }
+            s.tab_view.set_page_pinned(page, !page.is_pinned());
+        }));
+        add("group-new", None, Box::new(|s, page, _| s.new_group(page)));
+        add("group-add", Some(glib::VariantTy::UINT32), Box::new(|s, page, arg| {
+            if let Some(id) = arg.and_then(|a| a.get::<u32>()) {
+                s.set_group(page, Some(id));
+            }
+        }));
+        add("group-remove", None, Box::new(|s, page, _| {
+            // out of the group's run of tabs, after its last one
+            let Some(id) = s.group_of(page) else { return };
+            let others: Vec<_> = s.members(id).into_iter().filter(|p| p != page).collect();
+            if let Some(last) = others.last() {
+                let (at, last) = (s.tab_view.page_position(page), s.tab_view.page_position(last));
+                s.move_page(page, if at > last { at } else { last });
+            }
+            s.place_in_group(page, None);
+        }));
+        add("close", None, Box::new(|s, page, _| {
+            s.tab_view.close_page(page);
+        }));
+        add("close-others", None, Box::new(|s, page, _| {
+            let tv = &s.tab_view;
+            let others: Vec<_> = (0..tv.n_pages()).map(|i| tv.nth_page(i)).filter(|p| p != page && !p.is_pinned()).collect();
+            for p in others {
+                tv.close_page(&p);
+            }
+        }));
+        add("close-right", None, Box::new(|s, page, _| {
+            let tv = &s.tab_view;
+            let right: Vec<_> = (tv.page_position(page) + 1..tv.n_pages()).map(|i| tv.nth_page(i)).collect();
+            for p in right {
+                tv.close_page(&p);
+            }
+        }));
+        self.window.insert_action_group("tab", Some(&actions));
+
+        let menu = gio::Menu::new();
+        self.tab_view.set_menu_model(Some(&menu));
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_setup_menu(move |tv, page| {
+            // None when the menu closes; the actions may still run after it
+            let (Some(this), Some(page)) = (this.upgrade(), page) else { return };
+            *this.menu_page.borrow_mut() = Some(page.clone());
+            menu.remove_all();
+            let first = gio::Menu::new();
+            first.append(Some("New Tab to the Right"), Some("tab.new-right"));
+            menu.append_section(None, &first);
+            let groups = gio::Menu::new();
+            let own = this.group_of(page);
+            if !page.is_pinned() {
+                groups.append(Some("Add Tab to New Group"), Some("tab.group-new"));
+                let others: Vec<Group> = this.groups.borrow().iter().filter(|g| Some(g.id) != own).cloned().collect();
+                if !others.is_empty() {
+                    let sub = gio::Menu::new();
+                    for (i, g) in others.iter().enumerate() {
+                        let label = if g.name.is_empty() { format!("{} group {}", g.color.name(), i + 1) } else { g.name.clone() };
+                        let item = gio::MenuItem::new(Some(&label), None);
+                        item.set_action_and_target_value(Some("tab.group-add"), Some(&g.id.to_variant()));
+                        item.set_icon(&tab_groups::dot(g.color));
+                        sub.append_item(&item);
+                    }
+                    groups.append_submenu(Some("Add Tab to Group"), &sub);
+                }
+                if own.is_some() {
+                    groups.append(Some("Remove from Group"), Some("tab.group-remove"));
+                }
+                menu.append_section(None, &groups);
+            }
+            let tab = gio::Menu::new();
+            tab.append(Some("Reload"), Some("tab.reload"));
+            tab.append(Some("Duplicate"), Some("tab.duplicate"));
+            tab.append(Some(if page.is_pinned() { "Unpin" } else { "Pin" }), Some("tab.pin"));
+            menu.append_section(None, &tab);
+            let close = gio::Menu::new();
+            close.append(Some("Close Tab"), Some("tab.close"));
+            close.append(Some("Close Other Tabs"), Some("tab.close-others"));
+            if tv.page_position(page) + 1 < tv.n_pages() {
+                close.append(Some("Close Tabs to the Right"), Some("tab.close-right"));
+            }
+            menu.append_section(None, &close);
+        });
+
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_page_reordered(move |_, page, position| {
+            if let Some(this) = this.upgrade() {
+                this.on_tab_dragged(page, position);
+            }
+        });
     }
 
     fn tab_for_page(&self, page: &adw::TabPage) -> Option<WebView> {

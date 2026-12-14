@@ -10,7 +10,8 @@ content blocking, with its settings in SplashOS Settings. Downloads and
 saving pages (`Ctrl+S`, videos included) go through SplashOS Downloads. It
 has bookmarks (`Ctrl+D`, a bookmarks bar with `Ctrl+Shift+B`), private
 windows (`Ctrl+Shift+N`), copy and paste with the desktop clipboard, a
-right-click menu, and Chrome extensions from the Chrome Web Store. No history
+right-click menu, tab groups (right-click a tab; click a group's chip to
+collapse it), and Chrome extensions from the Chrome Web Store. No history
 yet.
 
 ### Extensions
