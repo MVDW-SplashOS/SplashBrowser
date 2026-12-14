@@ -32,6 +32,12 @@ checked for updates once a day; an update is used from the next start
 running extensions; pin one to give it a button of its own on the toolbar
 (new ones start unpinned, as in Chrome). They do not run in private windows.
 
+History (Ctrl+H) keeps the pages visited outside private windows, with a
+search and Clear History (last hour, last day, everything). The address bar
+suggests while typing: what Enter does, matching bookmarks and history, and
+the search engine's suggestions (a setting; never in private windows). Up and
+Down choose; the start of a visited site is completed in place, as in Chrome.
+
 Picture-in-Picture is the browser's own: Chromium's needs browser windows a
 windowless CEF lacks, so `requestPictureInPicture()` (from pages or extension
 content scripts) opens a popup scripted by the page that shows the video alone
@@ -150,6 +156,7 @@ in `UBLOCK_VERSION`.
 | `SPLASH_EXTENSIONS_DIR` | installed extensions |
 | `SPLASH_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/splash-browser/favicons`) |
 | `SPLASH_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/splash-browser/bookmarks.json`) |
+| `SPLASH_HISTORY` | history file (default `$XDG_DATA_HOME/splash-browser/history.json`) |
 | `SPLASH_OZONE` | Chromium's Ozone platform, default `wayland` |
 | `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |
 | `SPLASH_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |

@@ -40,6 +40,13 @@
           "enabled_when": {
             "search-engine": "custom"
           }
+        },
+        {
+          "key": "search-suggestions",
+          "type": "switch",
+          "title": "Search Suggestions",
+          "subtitle": "Ask the search engine for suggestions while typing in the address bar. Never in private windows.",
+          "default": true
         }
       ],
       "description": "For words typed in the address bar. For another search engine, put %s where the words go in its address."

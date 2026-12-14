@@ -20,6 +20,8 @@ use splash_engine::WebView;
 
 use crate::bookmarks::{self, Target};
 use crate::context_menu::{self, Command};
+use crate::history;
+use crate::omnibox;
 use crate::prefs::{self, Prefs};
 use crate::tab_groups::{self, Edit, Group, GroupId};
 use crate::{address, downloads, extensions, favicons, ui};
@@ -58,6 +60,7 @@ struct Inner {
     window: adw::ApplicationWindow,
     tab_view: adw::TabView,
     toolbar: adw::ToolbarView,
+    layer: gtk::Overlay,
     entry: gtk::Entry,
     bookmarks_menu: gio::Menu,
     back: gtk::Button,
@@ -125,6 +128,7 @@ impl BrowserWindow {
         menu.append_section(None, &marks);
         let page = gio::Menu::new();
         page.append(Some("Save Page…"), Some("win.save-page"));
+        page.append(Some("History"), Some("win.history"));
         page.append(Some("Downloads"), Some("win.downloads"));
         menu.append_section(None, &page);
         let rest = gio::Menu::new();
@@ -172,13 +176,15 @@ impl BrowserWindow {
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&nav);
         toolbar.set_content(Some(&tab_view));
+        // floats over everything: the address bar's suggestions
+        let layer = gtk::Overlay::builder().child(&toolbar).build();
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
             .title("Browser")
             .default_width(1280)
             .default_height(800)
-            .content(&toolbar)
+            .content(&layer)
             .build();
         if private {
             window.add_css_class("private");
@@ -188,6 +194,7 @@ impl BrowserWindow {
             window: window.clone(),
             tab_view,
             toolbar: toolbar.clone(),
+            layer,
             nav: nav.clone(),
             menu_button: menu_button.clone(),
             entry,
@@ -302,6 +309,22 @@ impl Inner {
             }),
         );
         ui::action(app, w, "win", "downloads", &["<Control><Shift>y"], downloads::show_manager);
+        ui::action(
+            app,
+            w,
+            "win",
+            "history",
+            &["<Control>h"],
+            with(|s| {
+                let this = Rc::downgrade(s);
+                let open: Rc<dyn Fn(&str)> = Rc::new(move |url| {
+                    if let Some(this) = this.upgrade() {
+                        this.open_here(url);
+                    }
+                });
+                history::show(&s.window, open);
+            }),
+        );
         // the browser's settings are a page of SplashOS Settings
         ui::action(app, w, "win", "settings", &["<Control>comma"], prefs::open_in_settings);
         ui::action(app, w, "win", "focus-address", &["<Control>l", "F6"], with(|s| s.focus_address()));
@@ -437,6 +460,13 @@ impl Inner {
         });
 
         let this = Rc::downgrade(self);
+        let go: Rc<dyn Fn(&str)> = Rc::new(move |url| {
+            if let Some(this) = this.upgrade() {
+                this.open_here(url);
+            }
+        });
+        omnibox::attach(&self.entry, &self.layer, self.prefs.clone(), self.private, go);
+        let this = Rc::downgrade(self);
         self.entry.connect_activate(move |entry| {
             let Some(this) = this.upgrade() else { return };
             let Some(uri) = address::to_uri(&entry.text(), &this.prefs.search_template()) else { return };
@@ -521,10 +551,12 @@ impl Inner {
         let this = Rc::downgrade(self);
         self.tab_view.connect_selected_page_notify(move |_| {
             if let Some(this) = this.upgrade() {
-                this.sync_header();
+                // the page has the focus first, so the address bar shows
+                // its address
                 if let Some(view) = this.current() {
                     view.grab_focus();
                 }
+                this.sync_header();
             }
         });
 
@@ -611,6 +643,11 @@ impl Inner {
                     }
                 ),
             );
+        }
+        // history (not in private windows)
+        if !self.private {
+            view.connect_uri_notify(|view| history::store().record(&view.uri(), &view.title()));
+            view.connect_title_notify(|view| history::store().set_title(&view.uri(), &view.title()));
         }
         // the site's icon on the tab (and kept for bookmarks)
         let private = self.private;
@@ -814,6 +851,19 @@ impl Inner {
         pip.add_controller(keys);
         self.pips.borrow_mut().push((view.clone(), pip.clone()));
         pip.present();
+    }
+
+    /// Loads `url` in the current tab (a new one when there is none).
+    fn open_here(self: &Rc<Self>, url: &str) {
+        match self.current() {
+            Some(view) => {
+                view.load_uri(url);
+                view.grab_focus();
+            }
+            None => {
+                self.add_tab(url, true);
+            }
+        }
     }
 
     /// Selects `view`'s tab and raises the window.

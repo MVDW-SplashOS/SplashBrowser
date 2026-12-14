@@ -160,6 +160,34 @@ impl Prefs {
         }
     }
 
+    /// Where the search engine's suggestions for `%s` come from (OpenSearch
+    /// JSON), when the user wants them and the engine has them.
+    pub fn suggest_template(&self) -> Option<String> {
+        if self.get("search-suggestions").as_bool() == Some(false) {
+            return None;
+        }
+        let url = match self.string("search-engine").as_str() {
+            "duckduckgo" => "https://duckduckgo.com/ac/?q=%s&type=list",
+            "startpage" => "https://www.startpage.com/osuggestions?q=%s",
+            "brave" => "https://search.brave.com/api/suggest?q=%s",
+            "ecosia" => "https://ac.ecosia.org/autocomplete?q=%s&type=list",
+            _ => return None,
+        };
+        Some(url.into())
+    }
+
+    /// The search engine's name, as the settings show it ("" for another).
+    pub fn search_engine_name(&self) -> String {
+        match self.string("search-engine").as_str() {
+            "duckduckgo" => "DuckDuckGo",
+            "startpage" => "Startpage",
+            "brave" => "Brave",
+            "ecosia" => "Ecosia",
+            _ => "",
+        }
+        .into()
+    }
+
     /// What new windows and tabs open.
     pub fn start_page(&self) -> String {
         let page = self.string("start-page");
