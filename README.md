@@ -8,7 +8,10 @@ it runs on CEF's prebuilt binaries.
 Status: early. It browses with tabs, the address bar, back/forward/reload and
 content blocking, with its settings in SplashOS Settings. Downloads and
 saving pages (`Ctrl+S`, videos included) go through SplashOS Downloads. It
-has bookmarks (`Ctrl+D`, a bookmarks bar with `Ctrl+Shift+B`), private
+has bookmarks with site icons and folders (`Ctrl+D`, a bookmarks bar with
+`Ctrl+Shift+B`; right-click the bar for a new folder), tab icons, a speaker on
+tabs playing sound (click it to mute), video fullscreen, the mouse's
+back/forward buttons, middle click for a background tab, private
 windows (`Ctrl+Shift+N`), copy and paste with the desktop clipboard, a
 right-click menu, tab groups (right-click a tab; click a group's chip to
 collapse it), and Chrome extensions from the Chrome Web Store. No history
@@ -136,6 +139,7 @@ in `UBLOCK_VERSION`.
 | `SPLASH_PROFILE_DIR` | profile (default `$XDG_DATA_HOME/splash-browser/profile`) |
 | `SPLASH_ADBLOCK_DIR` | filter data (see above) |
 | `SPLASH_EXTENSIONS_DIR` | installed extensions |
+| `SPLASH_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/splash-browser/favicons`) |
 | `SPLASH_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/splash-browser/bookmarks.json`) |
 | `SPLASH_OZONE` | Chromium's Ozone platform, default `wayland` |
 | `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |

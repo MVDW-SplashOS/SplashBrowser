@@ -22,7 +22,7 @@ use crate::prefs::{self, Prefs};
 use crate::bookmarks::{self, Target};
 use crate::context_menu::{self, Command};
 use crate::tab_groups::{self, Edit, Group, GroupId};
-use crate::{address, downloads, extensions, ui};
+use crate::{address, downloads, extensions, favicons, ui};
 
 /// App actions the windows use (registered by the app, which owns windows):
 /// `app.open-window` with `(private, uri)`.
@@ -436,6 +436,71 @@ impl Inner {
 
         self.connect_tab_menu();
 
+        // the mouse's back and forward buttons, anywhere in the window
+        let buttons = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let this = Rc::downgrade(self);
+        buttons.connect_pressed(move |g, _, _, _| {
+            let button = g.current_button();
+            if !(button == 8 || button == 9) {
+                return;
+            }
+            g.set_state(gtk::EventSequenceState::Claimed);
+            if let Some(view) = this.upgrade().and_then(|t| t.current()) {
+                if button == 8 {
+                    view.go_back();
+                } else {
+                    view.go_forward();
+                }
+            }
+        });
+        self.window.add_controller(buttons);
+
+        // Esc leaves a page's fullscreen (as in Chrome, before the page sees it)
+        let keys = gtk::EventControllerKey::builder().propagation_phase(gtk::PropagationPhase::Capture).build();
+        let this = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let view = this.upgrade().and_then(|t| t.current()).filter(|v| v.is_fullscreen());
+            match (key, view) {
+                (gtk::gdk::Key::Escape, Some(view)) => {
+                    view.exit_fullscreen();
+                    glib::Propagation::Stop
+                }
+                _ => glib::Propagation::Proceed,
+            }
+        });
+        self.window.add_controller(keys);
+
+        // leaving fullscreen some other way (window manager, tab switch)
+        // ends the page's fullscreen too
+        let this = Rc::downgrade(self);
+        self.window.connect_fullscreened_notify(move |w| {
+            if w.is_fullscreen() {
+                return;
+            }
+            let Some(this) = this.upgrade() else { return };
+            this.toolbar.set_reveal_top_bars(true);
+            let views: Vec<WebView> = this.tabs.borrow().iter().map(|t| t.view.clone()).collect();
+            for v in views.iter().filter(|v| v.is_fullscreen()) {
+                v.exit_fullscreen();
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_selected_page_notify(move |_| {
+            let Some(this) = this.upgrade() else { return };
+            let views: Vec<WebView> = this.tabs.borrow().iter().map(|t| t.view.clone()).collect();
+            let current = this.current();
+            for v in views.iter().filter(|v| v.is_fullscreen() && Some(*v) != current.as_ref()) {
+                v.exit_fullscreen();
+            }
+        });
+
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_indicator_activated(move |_, page| {
+            if let Some(view) = this.upgrade().and_then(|t| t.tab_for_page(page)) {
+                view.set_muted(!view.muted());
+            }
+        });
+
         let this = Rc::downgrade(self);
         self.tab_view.connect_selected_page_notify(move |_| {
             if let Some(this) = this.upgrade() {
@@ -510,10 +575,57 @@ impl Inner {
                 ),
             );
         }
+        // the site's icon on the tab (and kept for bookmarks)
+        let private = self.private;
+        view.connect_notify_local(
+            Some("favicon"),
+            glib::clone!(
+                #[weak]
+                page,
+                move |view, _| {
+                    let icon = view.favicon();
+                    page.set_icon(icon.as_ref());
+                    if let (false, Some(icon)) = (private, icon) {
+                        favicons::put(&view.uri(), &icon);
+                    }
+                }
+            ),
+        );
+        // a video's fullscreen button: the window shows only the page
         let this = Rc::downgrade(self);
-        view.connect_new_tab_requested(move |opener, uri| {
+        view.connect_notify_local(Some("is-fullscreen"), move |view, _| {
+            let Some(this) = this.upgrade() else { return };
+            if view.is_fullscreen() {
+                if this.current().as_ref() != Some(view) {
+                    view.exit_fullscreen();
+                    return;
+                }
+                this.toolbar.set_reveal_top_bars(false);
+                this.window.fullscreen();
+            } else {
+                this.toolbar.set_reveal_top_bars(true);
+                this.window.unfullscreen();
+            }
+        });
+        for prop in ["is-playing-audio", "muted"] {
+            let this = Rc::downgrade(self);
+            view.connect_notify_local(
+                Some(prop),
+                glib::clone!(
+                    #[weak]
+                    page,
+                    move |_, _| {
+                        if let Some(this) = this.upgrade() {
+                            this.sync_indicator(&page);
+                        }
+                    }
+                ),
+            );
+        }
+        let this = Rc::downgrade(self);
+        view.connect_new_tab_requested(move |opener, uri, select| {
             if let Some(this) = this.upgrade() {
-                this.add_tab_from(opener, uri, true);
+                this.add_tab_from(opener, uri, select);
             }
         });
         let this = Rc::downgrade(self);
@@ -698,10 +810,29 @@ impl Inner {
         if let Some(tab) = self.tabs.borrow_mut().iter_mut().find(|t| &t.page == page) {
             tab.group = group;
         }
-        let color = group.and_then(|id| self.group(id)).map(|g| g.color);
-        page.set_indicator_icon(color.map(tab_groups::dot).as_ref());
-        page.set_indicator_tooltip(&group.and_then(|id| self.group(id)).map(|g| g.name).unwrap_or_default());
+        self.sync_indicator(page);
         self.groups_changed();
+    }
+
+    /// A tab's indicator: a speaker while it plays sound (click: mute),
+    /// otherwise its group's dot.
+    fn sync_indicator(&self, page: &adw::TabPage) {
+        let Some(view) = self.tab_for_page(page) else { return };
+        if view.is_playing_audio() {
+            let (icon, tip) = if view.muted() {
+                ("audio-volume-muted-symbolic", "Unmute Tab")
+            } else {
+                ("audio-volume-high-symbolic", "Mute Tab")
+            };
+            page.set_indicator_icon(Some(&gio::ThemedIcon::new(icon)));
+            page.set_indicator_tooltip(tip);
+            page.set_indicator_activatable(true);
+        } else {
+            let group = self.group_of(page).and_then(|id| self.group(id));
+            page.set_indicator_icon(group.as_ref().map(|g| tab_groups::dot(g.color)).as_ref());
+            page.set_indicator_tooltip(&group.map(|g| g.name).unwrap_or_default());
+            page.set_indicator_activatable(false);
+        }
     }
 
     fn new_group(self: &Rc<Self>, page: &adw::TabPage) {
@@ -818,7 +949,7 @@ impl Inner {
                             g.name = name.clone();
                         }
                         for page in this.members(id) {
-                            page.set_indicator_tooltip(&name);
+                            this.sync_indicator(&page);
                         }
                         this.groups_changed();
                     }
@@ -828,7 +959,7 @@ impl Inner {
                             g.color = color;
                         }
                         for page in this.members(id) {
-                            page.set_indicator_icon(Some(&tab_groups::dot(color)));
+                            this.sync_indicator(&page);
                         }
                         // the chip is the editor's parent: restyle it in place
                         if let Some(chip) = chip_weak.upgrade() {

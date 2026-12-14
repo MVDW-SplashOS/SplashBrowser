@@ -261,6 +261,17 @@ wrap_render_process_handler! {
             });
         }
 
+        fn on_context_released(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _context: Option<&mut V8Context>,
+        ) {
+            if let Some(frame) = frame {
+                crate::media::on_context_released(frame);
+            }
+        }
+
         fn on_context_created(
             &self,
             _browser: Option<&mut Browser>,
@@ -269,6 +280,7 @@ wrap_render_process_handler! {
         ) {
             let (Some(frame), Some(context)) = (frame, context) else { return };
             crate::store::on_context_created(frame, context);
+            crate::media::on_context_created(frame, context);
             let Some(cosmetic) = cosmetic() else { return };
             let url = CefString::from(&frame.url()).to_string();
             if !(url.starts_with("http://") || url.starts_with("https://")) {

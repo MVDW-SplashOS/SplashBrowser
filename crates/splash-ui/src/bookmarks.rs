@@ -1,8 +1,10 @@
-//! Bookmarks: a list of pages, shared by every window of the process and
-//! kept in `$XDG_DATA_HOME/splash-browser/bookmarks.json`.
+//! Bookmarks: pages, on the bookmarks bar or in folders on it (one level),
+//! shared by every window of the process and kept in
+//! `$XDG_DATA_HOME/splash-browser/bookmarks.json`.
 //!
 //! The interface pieces live here too: the star's "Bookmark added" popover,
-//! the bookmarks bar under the address bar, and the edit dialog.
+//! the bookmarks bar under the address bar (with site icons, see
+//! favicons.rs), and the edit dialogs.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
@@ -12,15 +14,20 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 
+use crate::favicons;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bookmark {
     pub title: String,
     pub url: String,
+    /// The folder it is in; empty: on the bar itself.
+    pub folder: String,
 }
 
 struct Inner {
     path: PathBuf,
     items: RefCell<Vec<Bookmark>>,
+    folders: RefCell<Vec<String>>,
     bar: Cell<bool>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
 }
@@ -51,21 +58,32 @@ impl Bookmarks {
     pub fn at(path: &Path) -> Self {
         let value: Value =
             std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-        let items = value["bookmarks"]
+        let mut folders: Vec<String> = value["folders"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|f| f.as_str().map(String::from)).filter(|f| !f.is_empty()).collect())
+            .unwrap_or_default();
+        let items: Vec<Bookmark> = value["bookmarks"]
             .as_array()
             .map(|a| {
                 a.iter()
                     .filter_map(|b| {
                         let url = b["url"].as_str()?.to_string();
                         let title = b["title"].as_str().unwrap_or(&url).to_string();
-                        Some(Bookmark { title, url })
+                        let folder = b["folder"].as_str().unwrap_or_default().to_string();
+                        Some(Bookmark { title, url, folder })
                     })
                     .collect()
             })
             .unwrap_or_default();
+        for b in &items {
+            if !b.folder.is_empty() && !folders.contains(&b.folder) {
+                folders.push(b.folder.clone());
+            }
+        }
         Self(Rc::new(Inner {
             path: path.to_path_buf(),
             items: RefCell::new(items),
+            folders: RefCell::new(folders),
             bar: Cell::new(value["show-bar"].as_bool().unwrap_or(false)),
             listeners: RefCell::new(Vec::new()),
         }))
@@ -73,6 +91,75 @@ impl Bookmarks {
 
     pub fn items(&self) -> Vec<Bookmark> {
         self.0.items.borrow().clone()
+    }
+
+    /// The bookmarks in `folder` ("" for the bar itself).
+    pub fn items_in(&self, folder: &str) -> Vec<Bookmark> {
+        self.0.items.borrow().iter().filter(|b| b.folder == folder).cloned().collect()
+    }
+
+    pub fn folders(&self) -> Vec<String> {
+        self.0.folders.borrow().clone()
+    }
+
+    /// Makes a folder named `name` (numbered if taken); returns its name.
+    pub fn add_folder(&self, name: &str) -> String {
+        let base = if name.trim().is_empty() { "New Folder" } else { name.trim() };
+        let name = {
+            let mut folders = self.0.folders.borrow_mut();
+            let name = (1..)
+                .map(|i| if i == 1 { base.to_string() } else { format!("{base} ({i})") })
+                .find(|n| !folders.contains(n))
+                .unwrap_or_default();
+            folders.push(name.clone());
+            name
+        };
+        self.changed();
+        name
+    }
+
+    /// Renames a folder (false when the new name is taken or empty).
+    pub fn rename_folder(&self, old: &str, new: &str) -> bool {
+        let new = new.trim();
+        {
+            let mut folders = self.0.folders.borrow_mut();
+            if new.is_empty() || (new != old && folders.iter().any(|f| f == new)) {
+                return false;
+            }
+            for f in folders.iter_mut().filter(|f| *f == old) {
+                *f = new.to_string();
+            }
+            for b in self.0.items.borrow_mut().iter_mut().filter(|b| b.folder == old) {
+                b.folder = new.to_string();
+            }
+        }
+        self.changed();
+        true
+    }
+
+    /// Deletes a folder and the bookmarks in it.
+    pub fn remove_folder(&self, name: &str) {
+        self.0.folders.borrow_mut().retain(|f| f != name);
+        self.0.items.borrow_mut().retain(|b| b.folder != name);
+        self.changed();
+    }
+
+    /// Moves `url`'s bookmark to the end of `folder` ("" for the bar).
+    pub fn move_to(&self, url: &str, folder: &str) {
+        {
+            let mut items = self.0.items.borrow_mut();
+            let Some(i) = items.iter().position(|b| b.url == url) else { return };
+            if items[i].folder == folder {
+                return;
+            }
+            let mut b = items.remove(i);
+            b.folder = folder.to_string();
+            items.push(b);
+            if !folder.is_empty() && !self.0.folders.borrow().iter().any(|f| f == folder) {
+                self.0.folders.borrow_mut().push(folder.to_string());
+            }
+        }
+        self.changed();
     }
 
     pub fn find(&self, url: &str) -> Option<Bookmark> {
@@ -90,7 +177,7 @@ impl Bookmarks {
             let mut items = self.0.items.borrow_mut();
             match items.iter_mut().find(|b| b.url == url) {
                 Some(b) => b.title = title.to_string(),
-                None => items.push(Bookmark { title: title.to_string(), url: url.to_string() }),
+                None => items.push(Bookmark { title: title.to_string(), url: url.to_string(), folder: String::new() }),
             }
         }
         self.changed();
@@ -146,8 +233,12 @@ impl Bookmarks {
 
     fn save(&self) -> std::io::Result<()> {
         let items: Vec<Value> =
-            self.0.items.borrow().iter().map(|b| json!({ "title": b.title, "url": b.url })).collect();
-        let text = serde_json::to_string_pretty(&json!({ "show-bar": self.0.bar.get(), "bookmarks": items }))?;
+            self.0.items.borrow().iter().map(|b| json!({ "title": b.title, "url": b.url, "folder": b.folder })).collect();
+        let text = serde_json::to_string_pretty(&json!({
+            "show-bar": self.0.bar.get(),
+            "folders": *self.0.folders.borrow(),
+            "bookmarks": items,
+        }))?;
         if let Some(dir) = self.0.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -180,6 +271,7 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
         marks.add(title, url);
     }
     let name = gtk::Entry::builder().text(marks.find(url).map(|b| b.title).unwrap_or_default()).build();
+    let folder = folder_chooser(&marks.find(url).map(|b| b.folder).unwrap_or_default());
     let heading = gtk::Label::builder()
         .label(if added { "Bookmark Added" } else { "Edit Bookmark" })
         .xalign(0.0)
@@ -201,6 +293,7 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
         .build();
     content.append(&heading);
     content.append(&name);
+    content.append(&folder.widget);
     content.append(&buttons);
     let popover = gtk::Popover::builder().child(&content).build();
     popover.set_parent(parent);
@@ -223,6 +316,7 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
             let store = store();
             if store.contains(&url) {
                 store.add(&name.text(), &url);
+                store.move_to(&url, &folder.selected());
             }
         }
         let p = p.clone();
@@ -230,6 +324,69 @@ pub fn star_popover(parent: &impl IsA<gtk::Widget>, rect: gdk::Rectangle, url: &
     });
     popover.popup();
     content.grab_focus();
+}
+
+/// Choosing a folder ("Bookmarks Bar" or one of the folders), with a button
+/// to make a new one.
+struct FolderChooser {
+    widget: gtk::Box,
+    dropdown: gtk::DropDown,
+}
+
+impl FolderChooser {
+    /// The chosen folder ("" for the bar).
+    fn selected(&self) -> String {
+        match self.dropdown.selected() {
+            0 | gtk::INVALID_LIST_POSITION => String::new(),
+            i => store().folders().get(i as usize - 1).cloned().unwrap_or_default(),
+        }
+    }
+}
+
+fn folder_chooser(current: &str) -> FolderChooser {
+    let names = |folders: &[String]| {
+        let mut names = vec!["Bookmarks Bar".to_string()];
+        names.extend(folders.iter().cloned());
+        gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let folders = store().folders();
+    let dropdown = gtk::DropDown::builder().model(&names(&folders)).hexpand(true).build();
+    let at = folders.iter().position(|f| f == current).map_or(0, |i| i as u32 + 1);
+    dropdown.set_selected(at);
+    let new = gtk::Button::builder().icon_name("folder-new-symbolic").tooltip_text("New Folder").build();
+    let d = dropdown.clone();
+    new.connect_clicked(move |button| {
+        let d = d.clone();
+        name_dialog(button, "New Folder", "", move |name| {
+            let made = store().add_folder(&name);
+            let folders = store().folders();
+            d.set_model(Some(&names(&folders)));
+            d.set_selected(folders.iter().position(|f| *f == made).map_or(0, |i| i as u32 + 1));
+        });
+    });
+    let widget = gtk::Box::builder().spacing(6).build();
+    widget.append(&dropdown);
+    widget.append(&new);
+    FolderChooser { widget, dropdown }
+}
+
+/// Asks for a name; `done` gets it when the user confirms.
+fn name_dialog(parent: &impl IsA<gtk::Widget>, heading: &str, current: &str, done: impl Fn(String) + 'static) {
+    let entry = gtk::Entry::builder().text(current).activates_default(true).placeholder_text("Name").build();
+    let dialog = adw::AlertDialog::builder().heading(heading).extra_child(&entry).build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("ok", "Save")]);
+    dialog.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("ok"));
+    dialog.set_close_response("cancel");
+    let e = entry.clone();
+    dialog.connect_response(Some("ok"), move |_, _| {
+        let name = e.text().trim().to_string();
+        if !name.is_empty() {
+            done(name);
+        }
+    });
+    dialog.present(Some(parent));
+    dialog.set_focus(Some(&entry));
 }
 
 /// A dialog to change a bookmark's name and address.
@@ -240,7 +397,11 @@ pub fn edit_dialog(parent: &impl IsA<gtk::Widget>, url: &str) {
     let address = adw::EntryRow::builder().title("Address").text(&bookmark.url).build();
     list.append(&name);
     list.append(&address);
-    let dialog = adw::AlertDialog::builder().heading("Edit Bookmark").extra_child(&list).build();
+    let folder = folder_chooser(&bookmark.folder);
+    let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
+    content.append(&list);
+    content.append(&folder.widget);
+    let dialog = adw::AlertDialog::builder().heading("Edit Bookmark").extra_child(&content).build();
     dialog.add_responses(&[("cancel", "Cancel"), ("save", "Save")]);
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     dialog.set_default_response(Some("save"));
@@ -250,6 +411,7 @@ pub fn edit_dialog(parent: &impl IsA<gtk::Widget>, url: &str) {
         let new_url = address.text().trim().to_string();
         if !new_url.is_empty() {
             store().update(&old, &name.text(), &new_url);
+            store().move_to(&new_url, &folder.selected());
         }
     });
     dialog.present(Some(parent));
@@ -274,8 +436,12 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
             }
             let store = store();
             scroller.set_visible(store.bar_visible());
-            let items = store.items();
-            if items.is_empty() {
+            let folders = store.folders();
+            let items = store.items_in("");
+            for f in &folders {
+                row.append(&folder_button(f, open.clone(), private));
+            }
+            if items.is_empty() && folders.is_empty() {
                 let hint = gtk::Label::builder()
                     .label("Bookmark pages with the star in the address bar")
                     .css_classes(["dim-label"])
@@ -289,18 +455,126 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
         }
     };
     fill();
-    store().connect_changed(fill);
+    let fill = Rc::new(fill);
+    let f = fill.clone();
+    store().connect_changed(move || f());
+    // a site's icon arriving later
+    favicons::connect_changed(move || fill());
+    // right click on the bar itself: a new folder
+    let click = gtk::GestureClick::builder().button(3).build();
+    click.connect_pressed(|g, _, _, _| {
+        if let Some(w) = g.widget() {
+            name_dialog(&w, "New Folder", "", |name| {
+                store().add_folder(&name);
+            });
+        }
+    });
+    scroller.add_controller(click);
     scroller.upcast()
 }
 
-fn bar_button(b: &Bookmark, open: Open, private: bool) -> gtk::Button {
+fn icon_label(icon: &gtk::Image, text: &str) -> gtk::Box {
     let label = gtk::Label::builder()
-        .label(&b.title)
+        .label(text)
         .ellipsize(gtk::pango::EllipsizeMode::End)
         .max_width_chars(24)
         .build();
-    let button =
-        gtk::Button::builder().child(&label).tooltip_text(&b.url).css_classes(["flat"]).build();
+    let content = gtk::Box::builder().spacing(6).build();
+    content.append(icon);
+    content.append(&label);
+    content
+}
+
+/// A folder on the bar: its bookmarks in a popover.
+fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
+    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    let popover = gtk::Popover::builder().child(&list).has_arrow(false).css_classes(["menu"]).build();
+    let items = store().items_in(name);
+    if items.is_empty() {
+        list.append(&gtk::Label::builder().label("Empty").css_classes(["dim-label"]).margin_top(6).margin_bottom(6).build());
+    }
+    for b in items {
+        let button = bar_button(&b, open.clone(), private);
+        if let Some(content) = button.child() {
+            content.set_halign(gtk::Align::Start);
+        }
+        let p = popover.downgrade();
+        button.connect_clicked(move |_| {
+            if let Some(p) = p.upgrade() {
+                p.popdown();
+            }
+        });
+        list.append(&button);
+    }
+    let button = gtk::MenuButton::builder()
+        .child(&icon_label(&gtk::Image::from_icon_name("folder-symbolic"), name))
+        .popover(&popover)
+        .tooltip_text(name)
+        .css_classes(["flat"])
+        .build();
+    let click = gtk::GestureClick::builder().button(3).build();
+    let name = name.to_string();
+    click.connect_pressed(move |g, _, x, y| {
+        g.set_state(gtk::EventSequenceState::Claimed);
+        let Some(button) = g.widget() else { return };
+        folder_menu(&button, x, y, &name);
+    });
+    button.add_controller(click);
+    button
+}
+
+fn folder_menu(button: &gtk::Widget, x: f64, y: f64, name: &str) {
+    let model = gio::Menu::new();
+    let actions = gio::SimpleActionGroup::new();
+    let rename = gio::SimpleAction::new("rename", None);
+    let (b, n) = (button.clone(), name.to_string());
+    rename.connect_activate(move |_, _| {
+        let old = n.clone();
+        name_dialog(&b, "Rename Folder", &n, move |new| {
+            store().rename_folder(&old, &new);
+        });
+    });
+    actions.add_action(&rename);
+    let delete = gio::SimpleAction::new("delete", None);
+    let (b, n) = (button.clone(), name.to_string());
+    delete.connect_activate(move |_, _| {
+        let count = store().items_in(&n).len();
+        if count == 0 {
+            store().remove_folder(&n);
+            return;
+        }
+        let dialog = adw::AlertDialog::builder()
+            .heading(format!("Delete “{n}”?"))
+            .body(format!("The {count} bookmark{} in it are deleted too.", if count == 1 { "" } else { "s" }))
+            .build();
+        dialog.add_responses(&[("cancel", "Cancel"), ("delete", "Delete")]);
+        dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        dialog.set_close_response("cancel");
+        let n = n.clone();
+        dialog.connect_response(Some("delete"), move |_, _| store().remove_folder(&n));
+        dialog.present(Some(&b));
+    });
+    actions.add_action(&delete);
+    model.append(Some("Rename…"), Some("folder.rename"));
+    model.append(Some("Delete"), Some("folder.delete"));
+    let popover = gtk::PopoverMenu::from_model(Some(&model));
+    popover.insert_action_group("folder", Some(&actions));
+    popover.set_parent(button);
+    popover.set_has_arrow(false);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
+}
+
+fn bar_button(b: &Bookmark, open: Open, private: bool) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .child(&icon_label(&favicons::image(&b.url), &b.title))
+        .tooltip_text(&b.url)
+        .css_classes(["flat"])
+        .build();
     let (o, url) = (open.clone(), b.url.clone());
     button.connect_clicked(move |_| o(&url, Target::Here));
     // middle click: a new tab; right click: the bookmark's menu
@@ -372,13 +646,21 @@ pub fn fill_menu(menu: &gio::Menu) {
     actions.append(Some("Bookmark This Page"), Some("win.bookmark-page"));
     actions.append(Some("Show Bookmarks Bar"), Some("win.bookmarks-bar"));
     menu.append_section(None, &actions);
-    let list = gio::Menu::new();
-    for b in store().items() {
-        let item = gio::MenuItem::new(Some(&b.title.replace('_', "__")), None);
-        item.set_action_and_target_value(Some("win.open-bookmark"), Some(&b.url.to_variant()));
-        list.append_item(&item);
+    let entries = |folder: &str| {
+        let list = gio::Menu::new();
+        for b in store().items_in(folder) {
+            let item = gio::MenuItem::new(Some(&b.title.replace('_', "__")), None);
+            item.set_action_and_target_value(Some("win.open-bookmark"), Some(&b.url.to_variant()));
+            list.append_item(&item);
+        }
+        list
+    };
+    let folders = gio::Menu::new();
+    for f in store().folders() {
+        folders.append_submenu(Some(&f.replace('_', "__")), &entries(&f));
     }
-    menu.append_section(None, &list);
+    menu.append_section(None, &folders);
+    menu.append_section(None, &entries(""));
 }
 
 #[cfg(test)]
@@ -404,8 +686,8 @@ mod tests {
         assert_eq!(
             again.items(),
             vec![
-                Bookmark { title: "Example Domain".into(), url: "https://example.com/".into() },
-                Bookmark { title: "https://two.example/".into(), url: "https://two.example/".into() },
+                Bookmark { title: "Example Domain".into(), url: "https://example.com/".into(), folder: String::new() },
+                Bookmark { title: "https://two.example/".into(), url: "https://two.example/".into(), folder: String::new() },
             ]
         );
         assert!(again.bar_visible());
@@ -421,12 +703,32 @@ mod tests {
         b.add("A", "https://a.example/");
         b.add("B", "https://b.example/");
         b.update("https://a.example/", "Renamed", "https://b.example/");
-        assert_eq!(b.items(), vec![Bookmark { title: "Renamed".into(), url: "https://b.example/".into() }]);
+        assert_eq!(b.items(), vec![Bookmark { title: "Renamed".into(), url: "https://b.example/".into(), folder: String::new() }]);
         let changes = Rc::new(Cell::new(0));
         let c = changes.clone();
         b.connect_changed(move || c.set(c.get() + 1));
         b.remove("https://b.example/");
         assert_eq!(changes.get(), 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn folders() {
+        let path = temp("folders");
+        let b = Bookmarks::at(&path);
+        b.add("A", "https://a.example/");
+        b.add("B", "https://b.example/");
+        assert_eq!(b.add_folder("Work"), "Work");
+        assert_eq!(b.add_folder("Work"), "Work (2)");
+        b.move_to("https://a.example/", "Work");
+        assert!(b.rename_folder("Work", "Job"));
+        assert!(!b.rename_folder("Job", "Work (2)"));
+        let again = Bookmarks::at(&path);
+        assert_eq!(again.folders(), vec!["Job".to_string(), "Work (2)".to_string()]);
+        assert_eq!(again.items_in("Job").len(), 1);
+        assert_eq!(again.items_in("")[0].url, "https://b.example/");
+        again.remove_folder("Job");
+        assert!(!Bookmarks::at(&path).contains("https://a.example/"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

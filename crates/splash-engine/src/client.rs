@@ -54,7 +54,7 @@ pub(crate) fn create_browser(view: &WebView, uri: &str) {
         SplashDisplayHandler::new(weak.clone()),
         SplashLoadHandler::new(weak.clone()),
         SplashLifeSpanHandler::new(weak.clone()),
-        SplashRequestHandler::new(),
+        SplashRequestHandler::new(weak.clone()),
         crate::downloads::SplashDownloadHandler::new(view.downgrade()),
         crate::menu::handler(weak.clone()),
         weak,
@@ -111,6 +111,7 @@ wrap_client! {
         ) -> ::std::os::raw::c_int {
             let Some(message) = message else { return 0 };
             (crate::query::on_browser_message(message)
+                || crate::media::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::store::on_browser_message(self.view.upgrade(), frame, message)) as _
         }
     }
@@ -211,6 +212,18 @@ wrap_display_handler! {
             }
         }
 
+        fn on_fullscreen_mode_change(&self, _browser: Option<&mut Browser>, fullscreen: ::std::os::raw::c_int) {
+            if let Some(view) = self.view.upgrade() {
+                view.set_fullscreen(fullscreen == 1);
+            }
+        }
+
+        fn on_favicon_urlchange(&self, _browser: Option<&mut Browser>, icon_urls: Option<&mut CefStringList>) {
+            if let (Some(view), Some(urls)) = (self.view.upgrade(), icon_urls) {
+                crate::media::on_favicon_urls(&view, crate::media::string_list(urls));
+            }
+        }
+
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let (Some(view), Some(title)) = (self.view.upgrade(), title) {
                 view.set_title(&title.to_string());
@@ -281,7 +294,7 @@ wrap_life_span_handler! {
             _popup_id: ::std::os::raw::c_int,
             target_url: Option<&CefString>,
             _target_frame_name: Option<&CefString>,
-            _target_disposition: WindowOpenDisposition,
+            target_disposition: WindowOpenDisposition,
             _user_gesture: ::std::os::raw::c_int,
             _popup_features: Option<&PopupFeatures>,
             _window_info: Option<&mut WindowInfo>,
@@ -293,7 +306,7 @@ wrap_life_span_handler! {
             // No native popup windows off-screen: the UI opens a tab instead.
             // (The new page has no window.opener; see engine README.)
             if let (Some(view), Some(url)) = (self.view.upgrade(), target_url) {
-                view.request_new_tab(&url.to_string());
+                view.request_new_tab(&url.to_string(), !is_background(&target_disposition));
             }
             1
         }
@@ -312,10 +325,40 @@ wrap_life_span_handler! {
     }
 }
 
+fn is_background(disposition: &WindowOpenDisposition) -> bool {
+    *disposition.as_ref() == sys::cef_window_open_disposition_t::CEF_WOD_NEW_BACKGROUND_TAB
+}
+
 wrap_request_handler! {
-    struct SplashRequestHandler {}
+    struct SplashRequestHandler {
+        view: View,
+    }
 
     impl RequestHandler {
+        /// Middle click, Ctrl+click, Shift+click on a link: a new tab
+        /// (Chromium would otherwise open it in this one).
+        fn on_open_urlfrom_tab(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            target_url: Option<&CefString>,
+            target_disposition: WindowOpenDisposition,
+            _user_gesture: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            use sys::cef_window_open_disposition_t as D;
+            let new_tab = matches!(
+                *target_disposition.as_ref(),
+                D::CEF_WOD_NEW_BACKGROUND_TAB | D::CEF_WOD_NEW_FOREGROUND_TAB | D::CEF_WOD_NEW_WINDOW | D::CEF_WOD_NEW_POPUP
+            );
+            match (new_tab, self.view.upgrade(), target_url) {
+                (true, Some(view), Some(url)) => {
+                    view.request_new_tab(&url.to_string(), !is_background(&target_disposition));
+                    1
+                }
+                _ => 0,
+            }
+        }
+
         fn resource_request_handler(
             &self,
             _browser: Option<&mut Browser>,

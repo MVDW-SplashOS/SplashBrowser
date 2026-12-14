@@ -31,6 +31,7 @@ mod query;
 mod runtime;
 mod selftest;
 mod store;
+mod media;
 mod webview;
 
 pub use adblock::set_content_blocking;

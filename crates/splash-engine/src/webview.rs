@@ -56,6 +56,19 @@ mod imp {
         pub(super) can_go_back: Cell<bool>,
         #[property(get)]
         pub(super) can_go_forward: Cell<bool>,
+        /// The page's icon, once downloaded.
+        #[property(get, nullable)]
+        pub(super) favicon: RefCell<Option<gdk::Texture>>,
+        /// A media element in the page is playing sound (see media.rs).
+        #[property(get)]
+        pub(super) is_playing_audio: Cell<bool>,
+        /// The page asked for fullscreen (a video's fullscreen button): the
+        /// window should fill the screen with this view alone.
+        #[property(get)]
+        pub(super) is_fullscreen: Cell<bool>,
+        #[property(get, set = Self::set_muted)]
+        pub(super) muted: Cell<bool>,
+        pub(super) audible_frames: RefCell<std::collections::HashSet<String>>,
 
         pub(super) browser: RefCell<Option<cef::Browser>>,
         /// Pages in the in-memory private session (set before the browser starts).
@@ -95,6 +108,15 @@ mod imp {
         }
     }
 
+    impl WebView {
+        fn set_muted(&self, muted: bool) {
+            self.muted.set(muted);
+            if let Some(host) = self.browser.borrow().as_ref().and_then(|b| b.host()) {
+                host.set_audio_muted(muted as _);
+            }
+        }
+    }
+
     #[glib::derived_properties]
     impl ObjectImpl for WebView {
         fn signals() -> &'static [Signal] {
@@ -102,7 +124,7 @@ mod imp {
             SIGNALS.get_or_init(|| {
                 vec![
                     // A page asked for a new window (target=_blank, window.open).
-                    Signal::builder("new-tab-requested").param_types([String::static_type()]).build(),
+                    Signal::builder("new-tab-requested").param_types([String::static_type(), bool::static_type()]).build(),
                     // A right-click: the menu is in take_context_menu().
                     Signal::builder("context-menu").build(),
                     // The browser is gone; the widget can be dropped.
@@ -360,11 +382,14 @@ impl WebView {
         self.imp().closed.get()
     }
 
-    pub fn connect_new_tab_requested<F: Fn(&Self, &str) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+    /// A page wants `uri` in a new tab: `select` it, or open it behind the
+    /// current one (middle click, Ctrl+click).
+    pub fn connect_new_tab_requested<F: Fn(&Self, &str, bool) + 'static>(&self, f: F) -> glib::SignalHandlerId {
         self.connect_local("new-tab-requested", false, move |values| {
             let view = values[0].get::<Self>().expect("WebView");
             let uri = values[1].get::<String>().expect("uri");
-            f(&view, &uri);
+            let select = values[2].get::<bool>().expect("select");
+            f(&view, &uri, select);
             None
         })
     }
@@ -459,8 +484,8 @@ impl WebView {
         self.emit_by_name::<()>("context-menu", &[]);
     }
 
-    pub(crate) fn request_new_tab(&self, uri: &str) {
-        self.emit_by_name::<()>("new-tab-requested", &[&uri.to_owned()]);
+    pub(crate) fn request_new_tab(&self, uri: &str, select: bool) {
+        self.emit_by_name::<()>("new-tab-requested", &[&uri.to_owned(), &select]);
     }
 
     // ---- state from CEF (crate) -------------------------------------------
@@ -469,6 +494,42 @@ impl WebView {
         if *self.imp().uri.borrow() != uri {
             self.imp().uri.replace(uri.to_owned());
             self.notify_uri();
+        }
+    }
+
+    pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
+        if self.imp().is_fullscreen.replace(fullscreen) != fullscreen {
+            self.notify_is_fullscreen();
+        }
+    }
+
+    /// Leaves the page's fullscreen (the window left fullscreen, or the
+    /// user switched tabs).
+    pub fn exit_fullscreen(&self) {
+        if let Some(host) = self.host().filter(|h| h.is_fullscreen() == 1) {
+            host.exit_fullscreen(1);
+        }
+        self.set_fullscreen(false);
+    }
+
+    pub(crate) fn set_favicon(&self, icon: Option<gdk::Texture>) {
+        self.imp().favicon.replace(icon);
+        self.notify_favicon();
+    }
+
+    pub(crate) fn set_frame_audible(&self, frame: &str, audible: bool) {
+        let imp = self.imp();
+        let now = {
+            let mut frames = imp.audible_frames.borrow_mut();
+            if audible {
+                frames.insert(frame.to_owned());
+            } else {
+                frames.remove(frame);
+            }
+            !frames.is_empty()
+        };
+        if imp.is_playing_audio.replace(now) != now {
+            self.notify_is_playing_audio();
         }
     }
 
@@ -726,9 +787,11 @@ impl WebView {
         fn send_click(view: &WebView, g: &gtk::GestureClick, n: i32, x: f64, y: f64, up: bool) {
             use cef::sys::cef_mouse_button_type_t as B;
             let button = match g.current_button() {
+                1 => B::MBT_LEFT,
                 2 => B::MBT_MIDDLE,
                 3 => B::MBT_RIGHT,
-                _ => B::MBT_LEFT,
+                // back/forward and other extra buttons: the window's
+                _ => return,
             };
             if let Some(host) = view.host() {
                 let ev = view.mouse_event(x, y, g.current_event_state());
