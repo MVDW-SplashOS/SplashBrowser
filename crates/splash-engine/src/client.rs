@@ -216,8 +216,9 @@ wrap_display_handler! {
             url: Option<&CefString>,
         ) {
             let is_main = frame.is_some_and(|f| f.is_main() == 1);
+            let url = url.map(|u| u.to_string()).filter(|u| !u.starts_with("chrome-error:"));
             if let (true, Some(view), Some(url)) = (is_main, self.view.upgrade(), url) {
-                view.set_uri(&url.to_string());
+                view.set_uri(&url);
             }
         }
 
@@ -285,6 +286,35 @@ wrap_load_handler! {
         ) {
             if let Some(view) = self.view.upgrade() {
                 view.set_loading_state(is_loading != 0, can_go_back != 0, can_go_forward != 0);
+            }
+        }
+
+        fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
+            if let (Some(view), Some(frame)) = (self.view.upgrade(), frame) {
+                if frame.is_main() == 1 {
+                    view.set_load_error(0, "", "");
+                }
+            }
+        }
+
+        fn on_load_error(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            error_code: Errorcode,
+            error_text: Option<&CefString>,
+            failed_url: Option<&CefString>,
+        ) {
+            let code = *error_code.as_ref() as i32;
+            // ERR_ABORTED: a navigation replaced by another, or stopped
+            if code == -3 {
+                return;
+            }
+            if let (Some(view), Some(frame)) = (self.view.upgrade(), frame) {
+                if frame.is_main() == 1 {
+                    let text = error_text.map(|t| t.to_string()).unwrap_or_default();
+                    view.set_load_error(code, &failed_url.map(|u| u.to_string()).unwrap_or_default(), &text);
+                }
             }
         }
     }

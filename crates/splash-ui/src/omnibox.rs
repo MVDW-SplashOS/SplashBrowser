@@ -364,7 +364,7 @@ fn row(s: &Suggestion, first: bool, engine: &str) -> gtk::ListBoxRow {
             let icon = if *starred {
                 gtk::Image::from_icon_name("starred-symbolic")
             } else if title.is_empty() {
-                gtk::Image::from_icon_name("globe-symbolic")
+                gtk::Image::from_icon_name("web-browser-symbolic")
             } else {
                 favicons::image(url)
             };

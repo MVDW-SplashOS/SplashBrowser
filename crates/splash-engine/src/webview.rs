@@ -69,6 +69,15 @@ mod imp {
         #[property(get, set = Self::set_muted)]
         pub(super) muted: Cell<bool>,
         pub(super) audible_frames: RefCell<std::collections::HashSet<String>>,
+        /// Why the page could not be loaded: a Chromium net error (negative;
+        /// 0 when it loaded), with `load_error_uri` and `load_error_text`
+        /// ("net::ERR_NAME_NOT_RESOLVED"). The UI shows its own page.
+        #[property(get)]
+        pub(super) load_error: Cell<i32>,
+        #[property(get)]
+        pub(super) load_error_uri: RefCell<String>,
+        #[property(get)]
+        pub(super) load_error_text: RefCell<String>,
         /// A video in the page has loaded: Picture-in-Picture can start.
         #[property(get)]
         pub(super) has_video: Cell<bool>,
@@ -505,6 +514,21 @@ impl WebView {
         self.close_picture_in_picture();
         self.imp().pip_popup.set(Some(popup));
         self.emit_by_name::<()>("picture-in-picture-window", &[popup, &width, &height]);
+    }
+
+    pub(crate) fn set_load_error(&self, code: i32, uri: &str, text: &str) {
+        let imp = self.imp();
+        if imp.load_error.get() == code && *imp.load_error_uri.borrow() == uri {
+            return;
+        }
+        *imp.load_error_uri.borrow_mut() = uri.to_string();
+        *imp.load_error_text.borrow_mut() = text.to_string();
+        imp.load_error.set(code);
+        if code != 0 && !uri.is_empty() {
+            // the address that failed, not Chromium's error page
+            self.set_uri(uri);
+        }
+        self.notify("load-error");
     }
 
     pub(crate) fn pip_report(&self, frame: cef::Frame, what: &str) {

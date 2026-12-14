@@ -593,7 +593,13 @@ impl Inner {
         let id = TabId::next();
         let view = if self.private { WebView::new_private() } else { WebView::new() };
         view.set_vexpand(true);
-        let page = self.tab_view.append(&view);
+        let (prefs, v) = (self.prefs.clone(), view.downgrade());
+        let search: Rc<dyn Fn(&str)> = Rc::new(move |words| {
+            if let Some(v) = v.upgrade() {
+                v.load_uri(&address::search(words, &prefs.search_template()));
+            }
+        });
+        let page = self.tab_view.append(&crate::error_page::wrap(&view, search));
         page.set_title(NEW_TAB_TITLE);
         self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), group: None });
 

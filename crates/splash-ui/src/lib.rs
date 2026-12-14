@@ -5,6 +5,7 @@ pub mod address;
 pub mod bookmarks;
 mod context_menu;
 pub mod downloads;
+mod error_page;
 pub mod extensions;
 mod favicons;
 pub mod history;
