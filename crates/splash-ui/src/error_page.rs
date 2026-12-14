@@ -75,6 +75,20 @@ fn explain(code: i32, host: &str) -> Explained {
     }
 }
 
+/// Why a certificate (net error -200 to -299) was refused, for Advanced.
+fn certificate_problem(code: i32, host: &str) -> String {
+    match code {
+        -200 => format!("The certificate is not for {host}: it was made for a different site name."),
+        -201 => "The certificate has expired or is not valid yet. Check that your computer’s clock is right.".into(),
+        -202 => "The certificate was not issued by an authority this computer trusts (it may be self-signed).".into(),
+        -203 | -213 => "The certificate is malformed or has an unsupported name.".into(),
+        -206 => "The certificate has been revoked by its issuer.".into(),
+        -207 | -208 => "The certificate is invalid or uses a weak signature.".into(),
+        -210 => "The certificate is not trusted under this site’s security policy.".into(),
+        _ => "The certificate could not be verified.".into(),
+    }
+}
+
 /// Puts `view` in an overlay that shows the error page whenever the view's
 /// page fails to load. `search` searches the web for words.
 pub fn wrap(view: &WebView, search: Rc<dyn Fn(&str)>) -> gtk::Overlay {
@@ -115,17 +129,63 @@ pub fn wrap(view: &WebView, search: Rc<dyn Fn(&str)>) -> gtk::Overlay {
         }
         let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(18).build();
         content.append(&buttons);
+        if (-299..=-200).contains(&code) && !host.is_empty() {
+            content.append(&advanced(view, code, &host));
+        }
         let detail = view.load_error_text();
         if !detail.is_empty() {
             content.append(
                 &gtk::Label::builder().label(&detail).css_classes(["dim-label", "caption"]).selectable(true).build(),
             );
         }
-        status.set_child(Some(&content));
+        status.set_child(Some(&adw::Clamp::builder().maximum_size(560).child(&content).build()));
         status.set_visible(true);
     };
     view.connect_load_error_notify(show);
     overlay
+}
+
+/// The way past a certificate error, as in other browsers: behind Advanced,
+/// with what is wrong, and a plain warning on the button.
+fn advanced(view: &WebView, code: i32, host: &str) -> gtk::Widget {
+    let inner = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).margin_top(6).build();
+    inner.append(
+        &gtk::Label::builder()
+            .label(format!(
+                "{} Continue only if you know why, for example a device on your own network.",
+                certificate_problem(code, host)
+            ))
+            .wrap(true)
+            .max_width_chars(60)
+            .width_chars(40)
+            .halign(gtk::Align::Center)
+            .justify(gtk::Justification::Center)
+            .build(),
+    );
+    let go = gtk::Button::builder()
+        .label(format!("Continue to {host} (Unsafe)"))
+        .css_classes(["pill", "destructive-action"])
+        .halign(gtk::Align::Center)
+        .build();
+    let v = view.downgrade();
+    go.connect_clicked(move |_| {
+        if let Some(v) = v.upgrade() {
+            v.continue_despite_certificate_error();
+        }
+    });
+    inner.append(&go);
+    let revealer =
+        gtk::Revealer::builder().child(&inner).transition_type(gtk::RevealerTransitionType::SlideDown).build();
+    let toggle = gtk::Button::builder().label("Advanced").css_classes(["flat"]).halign(gtk::Align::Center).build();
+    let r = revealer.clone();
+    toggle.connect_clicked(move |b| {
+        r.set_reveal_child(!r.reveals_child());
+        b.set_label(if r.reveals_child() { "Hide Advanced" } else { "Advanced" });
+    });
+    let outer = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    outer.append(&toggle);
+    outer.append(&revealer);
+    outer.upcast()
 }
 
 #[cfg(test)]
@@ -138,5 +198,6 @@ mod tests {
         assert_eq!(super::explain(-202, "a.example").title, "Connection Not Secure");
         assert_eq!(super::explain(-118, "a.example").title, "Connection Timed Out");
         assert_eq!(super::explain(-999, "a.example").title, "Page Unavailable");
+        assert!(super::certificate_problem(-200, "a.example").contains("a.example"));
     }
 }

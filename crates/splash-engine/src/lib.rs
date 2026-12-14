@@ -31,6 +31,7 @@ mod pip;
 mod pump;
 mod query;
 mod runtime;
+mod security;
 mod selftest;
 mod store;
 mod webview;
@@ -43,6 +44,7 @@ pub use downloads::{
 };
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use runtime::{Config, Runtime, run_subprocess};
+pub use security::{Certificate, Security};
 pub use selftest::run as selftest_dmabuf;
 pub use store::{StoreReply, StoreRequest, set_store_handler};
 pub use webview::WebView;

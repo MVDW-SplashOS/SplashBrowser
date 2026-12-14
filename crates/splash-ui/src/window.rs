@@ -24,7 +24,7 @@ use crate::history;
 use crate::omnibox;
 use crate::prefs::{self, Prefs};
 use crate::tab_groups::{self, Edit, Group, GroupId};
-use crate::{address, downloads, extensions, favicons, ui};
+use crate::{address, downloads, extensions, favicons, site_info, ui};
 
 /// App actions the windows use (registered by the app, which owns windows):
 /// `app.open-window` with `(private, uri)`.
@@ -255,7 +255,8 @@ impl BrowserWindow {
 pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
-         .private-label { font-weight: bold; padding: 0 10px; }",
+         .private-label { font-weight: bold; padding: 0 10px; }
+         entry.not-secure > image:first-child { color: @error_color; }",
     );
     tab_groups::style();
 }
@@ -445,9 +446,15 @@ impl Inner {
             this.sync_star();
         });
         let this = Rc::downgrade(self);
-        self.entry.connect_icon_release(move |_, pos| {
-            if let (Some(this), gtk::EntryIconPosition::Secondary) = (this.upgrade(), pos) {
-                this.bookmark_current();
+        self.entry.connect_icon_release(move |entry, pos| {
+            let Some(this) = this.upgrade() else { return };
+            match pos {
+                gtk::EntryIconPosition::Secondary => this.bookmark_current(),
+                _ => {
+                    if let Some(view) = this.current() {
+                        site_info::show(entry, entry.icon_area(gtk::EntryIconPosition::Primary), &view);
+                    }
+                }
             }
         });
 
@@ -617,6 +624,12 @@ impl Inner {
         });
         let this = Rc::downgrade(self);
         view.connect_has_video_notify(move |view| {
+            if let Some(this) = this.upgrade() {
+                this.sync_header_if(view);
+            }
+        });
+        let this = Rc::downgrade(self);
+        view.connect_security_notify(move |view| {
             if let Some(this) = this.upgrade() {
                 this.sync_header_if(view);
             }
@@ -1409,6 +1422,19 @@ impl Inner {
         }
     }
 
+    /// The padlock: shown for web pages, red when the connection isn't safe.
+    fn sync_padlock(&self, view: &WebView) {
+        let icon = site_info::icon(view.security());
+        self.entry.set_primary_icon_name(icon.map(|(name, _, _)| name));
+        self.entry.set_primary_icon_tooltip_text(icon.map(|(_, tip, _)| tip));
+        self.entry.set_primary_icon_activatable(icon.is_some());
+        if icon.is_some_and(|(_, _, warn)| warn) {
+            self.entry.add_css_class("not-secure");
+        } else {
+            self.entry.remove_css_class("not-secure");
+        }
+    }
+
     fn sync_header(&self) {
         // the Picture-in-Picture button lights up when there is a video
         let pip = self.window.lookup_action("picture-in-picture").and_downcast::<gio::SimpleAction>();
@@ -1427,6 +1453,7 @@ impl Inner {
             self.entry.set_text(if uri == "about:blank" { "" } else { &uri });
         }
         self.sync_star();
+        self.sync_padlock(&view);
         self.back.set_sensitive(view.can_go_back());
         self.forward.set_sensitive(view.can_go_forward());
         let (icon, tip) =

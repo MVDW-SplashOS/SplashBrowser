@@ -74,6 +74,10 @@ mod imp {
         /// ("net::ERR_NAME_NOT_RESOLVED"). The UI shows its own page.
         #[property(get)]
         pub(super) load_error: Cell<i32>,
+        /// The padlock: how this page was loaded (see [`WebView::certificate`]).
+        #[property(get, builder(crate::Security::None))]
+        pub(super) security: Cell<crate::Security>,
+        pub(super) certificate: RefCell<Option<crate::Certificate>>,
         #[property(get)]
         pub(super) load_error_uri: RefCell<String>,
         #[property(get)]
@@ -228,6 +232,24 @@ impl Default for WebView {
 thread_local! {
     /// Every view with a browser, for messages to all pages.
     static VIEWS: RefCell<Vec<glib::WeakRef<WebView>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Certificate errors the user chose to ignore, until the browser closes:
+/// (private, host, error code).
+static CERT_EXCEPTIONS: std::sync::Mutex<Vec<(bool, String, i32)>> = std::sync::Mutex::new(Vec::new());
+
+fn host_of(uri: &str) -> Option<String> {
+    glib::Uri::parse(uri, glib::UriFlags::NONE).ok()?.host().map(|h| h.to_lowercase())
+}
+
+pub(crate) fn certificate_allowed(private: bool, uri: &str, code: i32) -> bool {
+    let Some(host) = host_of(uri) else { return false };
+    CERT_EXCEPTIONS.lock().is_ok_and(|e| e.iter().any(|(p, h, c)| *p == private && *h == host && *c == code))
+}
+
+/// Whether `code` is a certificate error (net_error_list.h: -200 to -299).
+pub fn is_certificate_error(code: i32) -> bool {
+    (-299..=-200).contains(&code)
 }
 
 /// The browsers of every open view.
@@ -516,6 +538,53 @@ impl WebView {
         self.emit_by_name::<()>("picture-in-picture-window", &[popup, &width, &height]);
     }
 
+    /// The site's certificate, for HTTPS pages.
+    pub fn certificate(&self) -> Option<crate::Certificate> {
+        self.imp().certificate.borrow().clone()
+    }
+
+    /// Whether the user continued past a certificate error on this site.
+    pub fn has_certificate_exception(&self) -> bool {
+        let Some(host) = host_of(&self.uri()) else { return false };
+        let private = self.is_private();
+        CERT_EXCEPTIONS.lock().is_ok_and(|e| e.iter().any(|(p, h, _)| *p == private && *h == host))
+    }
+
+    /// Forgets this site's certificate exceptions (the page is reloaded).
+    pub fn revoke_certificate_exception(&self) {
+        let Some(host) = host_of(&self.uri()) else { return };
+        let private = self.is_private();
+        if let Ok(mut e) = CERT_EXCEPTIONS.lock() {
+            e.retain(|(p, h, _)| !(*p == private && *h == host));
+        }
+        self.reload();
+    }
+
+    fn update_security(&self) {
+        let imp = self.imp();
+        let Some(browser) = self.cef_browser() else { return };
+        let uri = self.uri();
+        let cert_error = is_certificate_error(imp.load_error.get());
+        let (security, cert) = crate::security::of(&browser, &uri, cert_error, self.has_certificate_exception());
+        let changed = *imp.certificate.borrow() != cert;
+        imp.certificate.replace(cert);
+        if imp.security.replace(security) != security || changed {
+            self.notify_security();
+        }
+    }
+
+    /// After a certificate error: load the page anyway, and accept this
+    /// error from this site until the browser closes.
+    pub fn continue_despite_certificate_error(&self) {
+        let code = self.load_error();
+        let uri = self.load_error_uri();
+        let Some(host) = host_of(&uri).filter(|_| is_certificate_error(code)) else { return };
+        if let Ok(mut e) = CERT_EXCEPTIONS.lock() {
+            e.push((self.is_private(), host, code));
+        }
+        self.load_uri(&uri);
+    }
+
     pub(crate) fn set_load_error(&self, code: i32, uri: &str, text: &str) {
         let imp = self.imp();
         if imp.load_error.get() == code && *imp.load_error_uri.borrow() == uri {
@@ -529,6 +598,7 @@ impl WebView {
             self.set_uri(uri);
         }
         self.notify("load-error");
+        self.update_security();
     }
 
     pub(crate) fn pip_report(&self, frame: cef::Frame, what: &str) {
@@ -668,6 +738,7 @@ impl WebView {
             self.imp().uri.replace(uri.to_owned());
             self.notify_uri();
         }
+        self.update_security();
     }
 
     pub(crate) fn set_fullscreen(&self, fullscreen: bool) {
@@ -724,6 +795,7 @@ impl WebView {
         if imp.can_go_forward.replace(forward) != forward {
             self.notify_can_go_forward();
         }
+        self.update_security();
     }
 
     pub(crate) fn set_page_cursor(&self, name: &str) {

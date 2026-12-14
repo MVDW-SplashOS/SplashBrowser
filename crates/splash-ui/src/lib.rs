@@ -11,6 +11,7 @@ mod favicons;
 pub mod history;
 mod omnibox;
 pub mod prefs;
+mod site_info;
 mod tab_groups;
 // The shared SplashOS template (same file in every app): keep it verbatim.
 #[rustfmt::skip]
