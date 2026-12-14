@@ -233,6 +233,20 @@ wrap_render_process_handler! {
     struct SplashRenderProcessHandler {}
 
     impl RenderProcessHandler {
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> ::std::os::raw::c_int {
+            match (frame, message) {
+                (Some(frame), Some(message)) => (crate::query::on_renderer_message(frame, message)
+                    || crate::store::on_renderer_message(frame, message)) as _,
+                _ => 0,
+            }
+        }
+
         fn on_browser_created(
             &self,
             _browser: Option<&mut Browser>,
@@ -253,9 +267,9 @@ wrap_render_process_handler! {
             frame: Option<&mut Frame>,
             context: Option<&mut V8Context>,
         ) {
-            let (Some(frame), Some(context), Some(cosmetic)) = (frame, context, cosmetic()) else {
-                return;
-            };
+            let (Some(frame), Some(context)) = (frame, context) else { return };
+            crate::store::on_context_created(frame, context);
+            let Some(cosmetic) = cosmetic() else { return };
             let url = CefString::from(&frame.url()).to_string();
             if !(url.starts_with("http://") || url.starts_with("https://")) {
                 return;

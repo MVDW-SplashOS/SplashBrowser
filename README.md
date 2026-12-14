@@ -7,8 +7,30 @@ it runs on CEF's prebuilt binaries.
 
 Status: early. It browses with tabs, the address bar, back/forward/reload and
 content blocking, with its settings in SplashOS Settings. Downloads and
-saving pages (`Ctrl+S`, videos included) go through SplashOS Downloads. No
-history or bookmarks yet.
+saving pages (`Ctrl+S`, videos included) go through SplashOS Downloads. It
+has bookmarks (`Ctrl+D`, a bookmarks bar with `Ctrl+Shift+B`), private
+windows (`Ctrl+Shift+N`), copy and paste with the desktop clipboard, a
+right-click menu, and Chrome extensions from the Chrome Web Store. No history
+yet.
+
+### Extensions
+
+The Chrome Web Store works as in Chrome: "Add to Chrome" downloads the
+package, verifies its signature (CRX3; see `splash-extensions`), shows what
+the extension may do, and installs it. Chromium loads extensions only at
+start-up (`--load-extension`), so a change shows a "Restart" banner; a restart
+brings the open pages back. Installed extensions are in
+`$XDG_DATA_HOME/splash-browser/extensions` (`SPLASH_EXTENSIONS_DIR`), listed in
+`registry.json`. Menu → Extensions turns them on and off, removes them, adds
+one from a store link or ID, or loads an unpacked folder. Store extensions are
+checked for updates once a day; an update is used from the next start
+(`SPLASH_NO_EXTENSION_UPDATES` turns this off). Extensions with a toolbar
+action get a button next to the menu that opens their popup. They do not run
+in private windows.
+
+The store's buttons call Chrome's installer, which shows Chrome's own dialogs
+and crashes a windowless browser; `splash-engine/src/store.rs` routes those
+calls to SplashBrowser instead.
 
 ## Layout
 
@@ -18,6 +40,7 @@ crates/
   splash-ui/        windows, tabs, address bar (libadwaita); no CEF types
   splash-engine/    WebView widget + CEF runtime: the only crate that touches CEF
   splash-adblock/   content blocking (Brave's adblock-rust), no CEF
+  splash-extensions/ installing Chrome extensions (CRX3, Web Store), no CEF
 engine/             Chromium/CEF/ungoogled/Brave version pins, patch-stack tools
 spikes/             frozen experiments with results (render, patch-stack,
                     farbling, adblock); the crates grew out of them
@@ -111,6 +134,8 @@ in `UBLOCK_VERSION`.
 |---|---|
 | `SPLASH_PROFILE_DIR` | profile (default `$XDG_DATA_HOME/splash-browser/profile`) |
 | `SPLASH_ADBLOCK_DIR` | filter data (see above) |
+| `SPLASH_EXTENSIONS_DIR` | installed extensions |
+| `SPLASH_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/splash-browser/bookmarks.json`) |
 | `SPLASH_OZONE` | Chromium's Ozone platform, default `wayland` |
 | `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |
 | `SPLASH_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
@@ -124,7 +149,11 @@ in `UBLOCK_VERSION`.
 - dmabuf frames from CEF are unverified (the development VM has no GPU), so
   CPU frames are used there. Test on real hardware.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
-- Not handled yet: IME, clipboard integration, drag and drop, DevTools,
+- Extensions: popups see themselves as the current tab, so popups that act on
+  the page ("not a website" in uBlock Origin Lite) don't know it. Extension
+  APIs that open Chrome windows or dialogs (`chrome.windows`, permission
+  requests) are unsupported. `chrome://extensions` does not load.
+- Not handled yet: IME, drag and drop, DevTools,
   JavaScript dialogs, permission prompts, file choosers (`<input type=file>`).
 - Downloads: no pause/resume, and an interrupted download starts over.
 - Content blocking: no procedural cosmetic filters, list updates only apply

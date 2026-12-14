@@ -28,6 +28,12 @@ pub fn to_uri(input: &str, search: &str) -> Option<String> {
     Some(if search.contains("%s") { search.replacen("%s", &words, 1) } else { format!("{search}{words}") })
 }
 
+/// A search for `words` (never taken as an address).
+pub fn search(words: &str, search: &str) -> String {
+    let words = encode_query(words.trim());
+    if search.contains("%s") { search.replacen("%s", &words, 1) } else { format!("{search}{words}") }
+}
+
 fn looks_like_domain(name: &str) -> bool {
     let labels: Vec<&str> = name.split('.').collect();
     labels.len() >= 2

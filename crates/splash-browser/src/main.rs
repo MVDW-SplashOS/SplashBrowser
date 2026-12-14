@@ -65,7 +65,22 @@ fn main() -> ExitCode {
         std::process::exit(0);
     }
 
-    let runtime = match splash_engine::Runtime::start(engine_config()) {
+    // Extensions load at start-up only (see splash-extensions).
+    let mut config = engine_config();
+    let extension_paths = splash_ui::extensions::init(&data_dir("SPLASH_EXTENSIONS_DIR", "extensions"));
+    let paths: Vec<String> = extension_paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        // the switch is a comma-separated list
+        .filter(|p| !p.contains(',') || {
+            log::warn!("extension folder {p} has a comma in its path: not loaded");
+            false
+        })
+        .collect();
+    if !paths.is_empty() {
+        config.switches.push(format!("load-extension={}", paths.join(",")));
+    }
+    let runtime = match splash_engine::Runtime::start(config) {
         Ok(runtime) => runtime,
         Err(e) => {
             eprintln!("cannot start the web engine: {e}");
@@ -75,6 +90,9 @@ fn main() -> ExitCode {
 
     // downloads go through SplashOS Downloads
     splash_ui::downloads::install();
+    // the Web Store's "Add to Chrome" goes through our installer
+    splash_engine::set_store_handler(splash_ui::extensions::store_request);
+    splash_ui::extensions::check_updates();
     if prefs.block_ads() {
         update_lists();
     }
@@ -84,19 +102,67 @@ fn main() -> ExitCode {
         splash_engine::set_content_blocking(prefs.block_ads());
     });
 
+    // New windows, private or not (also what pages and menus ask for).
+    let p = prefs.clone();
+    let open = gio::SimpleAction::new(splash_ui::OPEN_WINDOW, Some(&<(bool, String)>::static_variant_type()));
+    open.connect_activate(glib::clone!(
+        #[weak]
+        app,
+        move |_, arg| {
+            if let Some((private, uri)) = arg.and_then(|a| a.get::<(bool, String)>()) {
+                open_window(&app, &p, vec![uri], private);
+            }
+        }
+    ));
+    app.add_action(&open);
+    for (name, keys, private) in
+        [("new-window", "<Control>n", false), ("new-private-window", "<Control><Shift>n", true)]
+    {
+        let p = prefs.clone();
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate(glib::clone!(
+            #[weak]
+            app,
+            move |_, _| open_window(&app, &p, vec![p.start_page()], private)
+        ));
+        app.add_action(&action);
+        app.set_accels_for_action(&format!("app.{name}"), &[keys]);
+    }
+    splash_ui::style_private_windows();
+
+    // Restart (for extension changes): the open pages come back.
+    let restart = gio::SimpleAction::new("restart", None);
+    restart.connect_activate(glib::clone!(
+        #[weak]
+        app,
+        move |_, _| {
+            let uris: Vec<String> = BROWSER_WINDOWS
+                .with_borrow(|ws| ws.iter().filter(|b| !b.is_private()).flat_map(|b| b.uris()).collect());
+            RESTART.with_borrow_mut(|r| *r = Some(uris));
+            for window in app.windows() {
+                window.close();
+            }
+        }
+    ));
+    app.add_action(&restart);
+
     // URLs from this launch open in the first window.
     let initial = Rc::new(RefCell::new(uris));
     let p = prefs.clone();
     app.connect_activate(move |app| {
         let uris = std::mem::take(&mut *initial.borrow_mut());
-        open_window(app, &p, if uris.is_empty() { vec![p.start_page()] } else { uris });
+        open_window(app, &p, if uris.is_empty() { vec![p.start_page()] } else { uris }, false);
     });
     let p = prefs.clone();
     app.connect_open(move |app, files, _| {
         let uris: Vec<String> = files.iter().map(|f| f.uri().to_string()).collect();
+        // links from other apps never open in a private window
         let active = app.active_window();
         let opened = BROWSER_WINDOWS.with_borrow(|ws| {
-            let b = ws.iter().find(|b| Some(b.window.upcast_ref::<gtk::Window>()) == active.as_ref())?;
+            let b = ws
+                .iter()
+                .find(|b| Some(b.window.upcast_ref::<gtk::Window>()) == active.as_ref() && !b.is_private())
+                .or_else(|| ws.iter().rev().find(|b| !b.is_private()))?;
             for uri in &uris {
                 b.open_tab(uri, true);
             }
@@ -104,7 +170,7 @@ fn main() -> ExitCode {
             Some(())
         });
         if opened.is_none() {
-            open_window(app, &p, uris);
+            open_window(app, &p, uris, false);
         }
     });
 
@@ -121,19 +187,28 @@ fn main() -> ExitCode {
     let status = app.run_with_args(&args[..1]);
     drop(BROWSER_WINDOWS.with_borrow_mut(std::mem::take));
     runtime.shutdown();
+    if let Some(uris) = RESTART.with_borrow_mut(Option::take) {
+        // the same process image again: the app's D-Bus name goes with exec
+        use std::os::unix::process::CommandExt;
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+        let err = std::process::Command::new(exe).args(uris).exec();
+        eprintln!("cannot restart: {err}");
+    }
     ExitCode::from(status.value().clamp(0, 255) as u8)
 }
 
 thread_local! {
+    /// Set by app.restart: the pages to open again.
+    static RESTART: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
     static BROWSER_WINDOWS: RefCell<Vec<BrowserWindow>> = const { RefCell::new(Vec::new()) };
 }
 
-fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>) {
-    let browser = BrowserWindow::new(app, prefs);
+fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, private: bool) {
+    let browser = BrowserWindow::new(app, prefs, private);
     for (i, uri) in uris.iter().enumerate() {
         browser.open_tab(uri, i == 0);
     }
-    browser.window.connect_destroy(|window| {
+    browser.window.connect_destroy(move |window| {
         // Drop the entry outside the borrow: dropping it releases widgets,
         // which can run handlers that look at the list again.
         let gone = BROWSER_WINDOWS.with_borrow_mut(|ws| {
@@ -141,6 +216,11 @@ fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>) {
             Some(ws.remove(i))
         });
         drop(gone);
+        // the last private window ends the private session
+        if private && BROWSER_WINDOWS.with_borrow(|ws| !ws.iter().any(|b| b.is_private())) {
+            splash_engine::end_private_session();
+            log::info!("private session ended");
+        }
     });
     browser.window.present();
     BROWSER_WINDOWS.with_borrow_mut(|ws| ws.push(browser));

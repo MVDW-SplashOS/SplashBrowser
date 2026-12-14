@@ -11,5 +11,7 @@ publish.workspace = true
 gtk.workspace = true
 adw.workspace = true
 splash-engine.workspace = true
+splash-extensions.workspace = true
+ureq.workspace = true
 serde_json.workspace = true
 log.workspace = true

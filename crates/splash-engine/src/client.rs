@@ -2,6 +2,8 @@
 //! thread (= GTK main thread) and update their WebView through a weak ref.
 //! The request handler runs on Chromium's network thread and holds no view.
 
+#![allow(clippy::too_many_arguments)] // the wrap_client! constructor takes every handler
+
 use cef::*;
 use gtk::glib;
 use gtk::prelude::*;
@@ -9,6 +11,28 @@ use gtk::prelude::*;
 use crate::webview::WebView;
 
 type View = glib::WeakRef<WebView>;
+
+thread_local! {
+    /// The in-memory profile private views share while any is open (one
+    /// session, as in other browsers: closing the last private window ends it).
+    static PRIVATE: std::cell::RefCell<Option<RequestContext>> = const { std::cell::RefCell::new(None) };
+}
+
+fn private_context() -> Option<RequestContext> {
+    PRIVATE.with_borrow_mut(|ctx| {
+        if ctx.is_none() {
+            // An empty cache path: nothing of it is written to disk.
+            *ctx = request_context_create_context(Some(&RequestContextSettings::default()), None);
+        }
+        ctx.clone()
+    })
+}
+
+/// Forgets the private session: its cookies, storage and cache. Private
+/// views opened later start a new one.
+pub fn end_private_session() {
+    PRIVATE.with_borrow_mut(|ctx| ctx.take());
+}
 
 pub(crate) fn create_browser(view: &WebView, uri: &str) {
     let window_info = WindowInfo {
@@ -29,18 +53,27 @@ pub(crate) fn create_browser(view: &WebView, uri: &str) {
         SplashRenderHandler::new(weak.clone()),
         SplashDisplayHandler::new(weak.clone()),
         SplashLoadHandler::new(weak.clone()),
-        SplashLifeSpanHandler::new(weak),
+        SplashLifeSpanHandler::new(weak.clone()),
         SplashRequestHandler::new(),
         crate::downloads::SplashDownloadHandler::new(view.downgrade()),
+        crate::menu::handler(weak.clone()),
+        weak,
     );
     let mut extra_info = crate::adblock::browser_extra_info();
+    let mut context = if view.is_private() { private_context() } else { None };
+    if view.is_private() && context.is_none() {
+        // never fall back to the user's profile
+        log::error!("cannot create the private session");
+        view.browser_closed();
+        return;
+    }
     let ok = browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
         Some(&uri.into()),
         Some(&settings),
         extra_info.as_mut(),
-        None,
+        context.as_mut(),
     );
     if ok != 1 {
         log::error!("browser creation failed");
@@ -56,6 +89,8 @@ wrap_client! {
         life_span: LifeSpanHandler,
         request: RequestHandler,
         download: DownloadHandler,
+        menu: ContextMenuHandler,
+        view: View,
     }
 
     impl Client {
@@ -65,6 +100,19 @@ wrap_client! {
         fn life_span_handler(&self) -> Option<LifeSpanHandler> { Some(self.life_span.clone()) }
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
+        fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
+
+        fn on_process_message_received(
+            &self,
+            _browser: Option<&mut Browser>,
+            frame: Option<&mut Frame>,
+            _source_process: ProcessId,
+            message: Option<&mut ProcessMessage>,
+        ) -> ::std::os::raw::c_int {
+            let Some(message) = message else { return 0 };
+            (crate::query::on_browser_message(message)
+                || crate::store::on_browser_message(self.view.upgrade(), frame, message)) as _
+        }
     }
 }
 

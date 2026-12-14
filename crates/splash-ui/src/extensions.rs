@@ -1,0 +1,508 @@
+//! Extensions in the interface: installing (from the Web Store's own
+//! "Add to Chrome" button, a store link, or a folder), the Extensions
+//! dialog, the toolbar buttons with their popups, and the restart banner.
+//!
+//! Chromium loads extensions only at start-up (see splash-extensions), so
+//! every change asks for a restart; until then the browser runs the set it
+//! started with ([`loaded`]).
+
+use std::cell::{Cell, OnceCell, RefCell};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Duration;
+
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use splash_engine::{StoreReply, StoreRequest, WebView};
+use splash_extensions::{Extension, Registry, Source};
+
+/// The app action that restarts the browser (the app registers it).
+pub const RESTART_ACTION: &str = "app.restart";
+
+struct State {
+    root: PathBuf,
+    loaded: Vec<Extension>,
+    restart: Cell<bool>,
+    listeners: RefCell<Vec<Rc<dyn Fn()>>>,
+}
+
+thread_local! {
+    static STATE: OnceCell<Rc<State>> = const { OnceCell::new() };
+}
+
+fn state() -> Rc<State> {
+    STATE.with(|s| s.get().cloned()).expect("extensions::init first")
+}
+
+/// Before the engine starts: applies staged updates, removes uninstalled
+/// extensions' files, and returns the folders Chromium should load.
+pub fn init(root: &Path) -> Vec<PathBuf> {
+    let registry = Registry::open(root);
+    registry.prepare();
+    let loaded: Vec<Extension> = registry.list().into_iter().filter(|e| e.enabled).collect();
+    for e in &loaded {
+        log::info!("extension {} {} ({})", e.manifest.name, e.manifest.version, e.id);
+    }
+    let paths = loaded.iter().map(|e| e.dir.clone()).collect();
+    STATE.with(|s| {
+        let _ = s.set(Rc::new(State {
+            root: root.to_path_buf(),
+            loaded,
+            restart: Cell::new(false),
+            listeners: RefCell::new(Vec::new()),
+        }));
+    });
+    paths
+}
+
+/// The extensions running in this session.
+pub fn loaded() -> Vec<Extension> {
+    state().loaded.clone()
+}
+
+pub fn restart_needed() -> bool {
+    state().restart.get()
+}
+
+/// `f` runs when the installed set changes (and so a restart is needed).
+pub fn connect_changed(f: impl Fn() + 'static) {
+    state().listeners.borrow_mut().push(Rc::new(f));
+}
+
+fn changed() {
+    let s = state();
+    s.restart.set(true);
+    let listeners: Vec<_> = s.listeners.borrow().clone();
+    for f in listeners {
+        f();
+    }
+}
+
+fn registry() -> Registry {
+    Registry::open(&state().root)
+}
+
+/// The Web Store's servers, through the same HTTP client as list updates.
+fn fetch(url: &str) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout(Duration::from_secs(300))
+        .build();
+    let response = agent.get(url).call().map_err(|e| e.to_string())?;
+    let mut body = Vec::new();
+    use std::io::Read;
+    response
+        .into_reader()
+        .take(256 << 20)
+        .read_to_end(&mut body)
+        .map_err(|e| e.to_string())?;
+    Ok(body)
+}
+
+/// Once a day, in the background: newer versions of Web Store extensions
+/// are downloaded and used from the next start.
+pub fn check_updates() {
+    if std::env::var_os("SPLASH_NO_EXTENSION_UPDATES").is_some() {
+        return;
+    }
+    let root = state().root.clone();
+    if !Registry::open(&root).updates_due(std::time::SystemTime::now()) {
+        return;
+    }
+    let _ = std::thread::Builder::new().name("extension updates".into()).spawn(move || {
+        let updated = Registry::open(&root).check_updates(&fetch);
+        if !updated.is_empty() {
+            log::info!("extensions updated (used from the next start): {}", updated.join(", "));
+        }
+    });
+}
+
+// ---- installing ------------------------------------------------------------
+
+/// The engine's store handler: the Web Store's install and remove buttons.
+pub fn store_request(view: &WebView, request: StoreRequest, reply: StoreReply) {
+    match request {
+        StoreRequest::Install { id, name, .. } => install(view.upcast_ref(), &id, &name, move |ok| reply.finish(ok)),
+        StoreRequest::Uninstall { id } => {
+            let name = registry().get(&id).map(|e| e.manifest.name).unwrap_or(id.clone());
+            confirm_remove(view.upcast_ref(), &id, &name, move |ok| reply.finish(ok));
+        }
+    }
+}
+
+fn error_dialog(parent: &gtk::Widget, heading: &str, body: &str) {
+    let dialog = adw::AlertDialog::builder().heading(heading).body(body).build();
+    dialog.add_response("close", "Close");
+    dialog.present(Some(parent));
+}
+
+/// Downloads `id` from the Chrome Web Store, shows what it may do, and
+/// installs it when the user agrees. `done(true)` once installed.
+pub fn install(parent: &gtk::Widget, id: &str, name: &str, done: impl FnOnce(bool) + 'static) {
+    let label = if name.is_empty() { "the extension".to_string() } else { format!("“{name}”") };
+    let waiting = adw::AlertDialog::builder()
+        .heading(format!("Getting {label}…"))
+        .body("Downloading it from the Chrome Web Store")
+        .extra_child(&adw::Spinner::new())
+        .build();
+    waiting.add_response("cancel", "Cancel");
+    let cancelled = Rc::new(Cell::new(false));
+    let c = cancelled.clone();
+    waiting.connect_response(None, move |_, _| c.set(true));
+    waiting.present(Some(parent));
+
+    let root = state().root.clone();
+    let id = id.to_string();
+    let task = gio::spawn_blocking(move || splash_extensions::stage(&root, &id, &fetch));
+    let parent = parent.clone();
+    glib::spawn_future_local(async move {
+        let staged = task.await.unwrap_or_else(|_| Err("the download stopped".into()));
+        if cancelled.get() {
+            if let Ok(s) = staged {
+                s.discard();
+            }
+            return done(false);
+        }
+        waiting.force_close();
+        let staged = match staged {
+            Ok(s) => s,
+            Err(e) => {
+                error_dialog(&parent, &format!("Could not add {label}"), &e);
+                return done(false);
+            }
+        };
+        let m = &staged.manifest;
+        let mut body = String::new();
+        let warnings = m.warnings();
+        if warnings.is_empty() {
+            body.push_str("It needs no special permissions.");
+        } else {
+            body.push_str("It can:\n");
+            for w in warnings {
+                body.push_str(&format!("• {w}\n"));
+            }
+        }
+        body.push_str("\nThe browser restarts to start it.");
+        let ask = adw::AlertDialog::builder()
+            .heading(format!("Add “{}”?", m.name))
+            .body(body.trim_end())
+            .build();
+        ask.add_responses(&[("cancel", "Cancel"), ("add", "Add Extension")]);
+        ask.set_response_appearance("add", adw::ResponseAppearance::Suggested);
+        ask.set_default_response(Some("add"));
+        ask.set_close_response("cancel");
+        let staged = RefCell::new(Some(staged));
+        let done = RefCell::new(Some(done));
+        let p = parent.clone();
+        ask.connect_response(None, move |_, response| {
+            let (Some(staged), Some(done)) = (staged.take(), done.take()) else { return };
+            if response != "add" {
+                staged.discard();
+                return done(false);
+            }
+            let name = staged.manifest.name.clone();
+            match registry().commit(staged) {
+                Ok(_) => {
+                    changed();
+                    done(true);
+                }
+                Err(e) => {
+                    error_dialog(&p, &format!("Could not add “{name}”"), &e);
+                    done(false);
+                }
+            }
+        });
+        ask.present(Some(&parent));
+    });
+}
+
+fn confirm_remove(parent: &gtk::Widget, id: &str, name: &str, done: impl FnOnce(bool) + 'static) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Remove “{name}”?"))
+        .body("Its settings and data are removed too.")
+        .build();
+    dialog.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
+    dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+    dialog.set_close_response("cancel");
+    let id = id.to_string();
+    let done = RefCell::new(Some(done));
+    dialog.connect_response(None, move |_, response| {
+        let Some(done) = done.take() else { return };
+        if response == "remove" && registry().remove(&id).is_ok() {
+            changed();
+            done(true);
+        } else {
+            done(false);
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+// ---- the Extensions dialog -------------------------------------------------
+
+fn icon_image(e: &Extension, size: i32) -> gtk::Image {
+    let image = match e.icon_path() {
+        Some(path) => gtk::Image::from_file(path),
+        None => gtk::Image::from_icon_name("application-x-addon-symbolic"),
+    };
+    image.set_pixel_size(size);
+    image
+}
+
+/// The Extensions dialog. `open_tab` opens an address in a new tab.
+pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
+    let page = adw::PreferencesPage::new();
+    let installed = adw::PreferencesGroup::builder().title("Installed").build();
+    let banner = adw::Banner::builder()
+        .title("Restart the browser to finish the changes")
+        .button_label("Restart")
+        .action_name(RESTART_ACTION)
+        .revealed(restart_needed())
+        .build();
+    page.add(&installed);
+
+    let rows: Rc<RefCell<Vec<gtk::Widget>>> = Rc::default();
+    let fill: Rc<dyn Fn()> = {
+        let installed = installed.clone();
+        let rows = rows.clone();
+        let open_tab = open_tab.clone();
+        let parent = parent.clone();
+        let banner = banner.clone();
+        Rc::new(move || {
+            for row in rows.borrow_mut().drain(..) {
+                installed.remove(&row);
+            }
+            banner.set_revealed(restart_needed());
+            let list = registry().list();
+            if list.is_empty() {
+                let row = adw::ActionRow::builder()
+                    .title("No extensions yet")
+                    .subtitle("Add them from the Chrome Web Store")
+                    .build();
+                installed.add(&row);
+                rows.borrow_mut().push(row.upcast());
+            }
+            for e in list {
+                let from = match &e.source {
+                    Source::Store => String::new(),
+                    Source::Folder(p) => format!(" · from {}", p.display()),
+                };
+                let row = adw::ActionRow::builder()
+                    .title(glib::markup_escape_text(&e.manifest.name))
+                    .subtitle(glib::markup_escape_text(&format!("{}{from}", e.manifest.version)))
+                    .build();
+                row.add_prefix(&icon_image(&e, 32));
+                if let Some(options) = &e.manifest.options_page {
+                    let button = gtk::Button::builder()
+                        .icon_name("emblem-system-symbolic")
+                        .tooltip_text("Options")
+                        .valign(gtk::Align::Center)
+                        .css_classes(["flat"])
+                        .sensitive(loaded().iter().any(|l| l.id == e.id))
+                        .build();
+                    let (o, url) = (open_tab.clone(), e.url(options));
+                    button.connect_clicked(move |_| o(&url));
+                    row.add_suffix(&button);
+                }
+                let remove = gtk::Button::builder()
+                    .icon_name("user-trash-symbolic")
+                    .tooltip_text("Remove")
+                    .valign(gtk::Align::Center)
+                    .css_classes(["flat"])
+                    .build();
+                let (p, id, name) = (parent.clone(), e.id.clone(), e.manifest.name.clone());
+                remove.connect_clicked(move |_| confirm_remove(&p, &id, &name, |_| {}));
+                row.add_suffix(&remove);
+                let switch = gtk::Switch::builder().active(e.enabled).valign(gtk::Align::Center).build();
+                let id = e.id.clone();
+                switch.connect_active_notify(move |s| {
+                    if registry().set_enabled(&id, s.is_active()).is_ok() {
+                        changed();
+                    }
+                });
+                row.add_suffix(&switch);
+                installed.add(&row);
+                rows.borrow_mut().push(row.upcast());
+            }
+        })
+    };
+    fill();
+    let f = fill.clone();
+    connect_changed(move || f());
+
+    let add = adw::PreferencesGroup::builder().title("Add Extensions").build();
+    let store = adw::ActionRow::builder()
+        .title("Chrome Web Store")
+        .subtitle("Find extensions and add them with “Add to Chrome”")
+        .activatable(true)
+        .build();
+    store.add_suffix(&gtk::Image::from_icon_name("adw-external-link-symbolic"));
+    let o = open_tab.clone();
+    let dialog_cell: Rc<OnceCell<adw::Dialog>> = Rc::default();
+    let d = dialog_cell.clone();
+    store.connect_activated(move |_| {
+        o("https://chromewebstore.google.com/category/extensions");
+        if let Some(d) = d.get() {
+            d.close();
+        }
+    });
+    add.add(&store);
+    let link = adw::EntryRow::builder().title("Web Store link or extension ID").show_apply_button(true).build();
+    let p = parent.clone();
+    link.connect_apply(move |row| match splash_extensions::id_from_input(&row.text()) {
+        Some(id) => {
+            row.set_text("");
+            install(&p, &id, "", |_| {});
+        }
+        None => error_dialog(&p, "Not an extension", "Paste an extension's address from the Chrome Web Store, or its ID."),
+    });
+    add.add(&link);
+    let folder = adw::ActionRow::builder()
+        .title("Load from Folder…")
+        .subtitle("An unpacked extension, for developers")
+        .activatable(true)
+        .build();
+    let p = parent.clone();
+    folder.connect_activated(move |_| {
+        let chooser = gtk::FileDialog::builder().title("Extension Folder").modal(true).build();
+        let p2 = p.clone();
+        let window = p.root().and_downcast::<gtk::Window>();
+        chooser.select_folder(window.as_ref(), None::<&gio::Cancellable>, move |result| {
+            let Ok(dir) = result else { return };
+            let Some(path) = dir.path() else { return };
+            match registry().add_folder(&path) {
+                Ok(_) => changed(),
+                Err(e) => error_dialog(&p2, "Could not load the extension", &e),
+            }
+        });
+    });
+    add.add(&folder);
+    page.add(&add);
+
+    let view = adw::ToolbarView::new();
+    view.add_top_bar(&adw::HeaderBar::new());
+    view.add_top_bar(&banner);
+    view.set_content(Some(&page));
+    let dialog = adw::Dialog::builder()
+        .title("Extensions")
+        .content_width(560)
+        .content_height(620)
+        .child(&view)
+        .build();
+    let _ = dialog_cell.set(dialog.clone());
+    dialog.present(Some(parent));
+}
+
+// ---- toolbar ---------------------------------------------------------------
+
+/// A button per running extension with a toolbar action; its popup opens
+/// under it. `open_tab` opens an address in a new tab, `manage` the dialog.
+pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Box {
+    let row = gtk::Box::builder().spacing(2).build();
+    for e in loaded().into_iter().filter(|e| e.manifest.action.is_some()) {
+        let action = e.manifest.action.clone().unwrap_or_default();
+        let title = if action.title.is_empty() { e.manifest.name.clone() } else { action.title.clone() };
+        let icon = action
+            .icon
+            .as_deref()
+            .map(|i| e.dir.join(i.trim_start_matches('/')))
+            .filter(|p| p.is_file())
+            .or_else(|| e.icon_path());
+        let image = match icon {
+            Some(path) => gtk::Image::from_file(path),
+            None => gtk::Image::from_icon_name("application-x-addon-symbolic"),
+        };
+        image.set_pixel_size(16);
+        let button = gtk::Button::builder().child(&image).tooltip_text(&title).css_classes(["flat"]).build();
+        if let Some(popup) = action.popup {
+            let url = e.url(&popup);
+            button.connect_clicked(move |b| show_popup(b, &url));
+        } else if let Some(options) = &e.manifest.options_page {
+            let (o, url) = (open_tab.clone(), e.url(options));
+            button.connect_clicked(move |_| o(&url));
+        }
+        // right click: options, manage
+        let click = gtk::GestureClick::builder().button(3).build();
+        let (o, m, ext) = (open_tab.clone(), manage.clone(), e.clone());
+        click.connect_pressed(move |g, _, x, y| {
+            let Some(button) = g.widget() else { return };
+            extension_menu(&button, x, y, &ext, o.clone(), m.clone());
+        });
+        button.add_controller(click);
+        row.append(&button);
+    }
+    row
+}
+
+fn extension_menu(button: &gtk::Widget, x: f64, y: f64, e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) {
+    let model = gio::Menu::new();
+    let actions = gio::SimpleActionGroup::new();
+    let add = |label: &str, name: &str, f: Box<dyn Fn()>| {
+        let action = gio::SimpleAction::new(name, None);
+        action.connect_activate(move |_, _| f());
+        actions.add_action(&action);
+        model.append(Some(label), Some(&format!("ext.{name}")));
+    };
+    if let Some(options) = &e.manifest.options_page {
+        let url = e.url(options);
+        add("Options", "options", Box::new(move || open_tab(&url)));
+    }
+    add("Manage Extensions", "manage", Box::new(move || manage()));
+    let popover = gtk::PopoverMenu::from_model(Some(&model));
+    popover.insert_action_group("ext", Some(&actions));
+    popover.set_parent(button);
+    popover.set_has_arrow(false);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
+}
+
+/// Chrome sizes a popup to its page, up to 800×600.
+const POPUP_MAX: (i32, i32) = (800, 600);
+const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document.body || d; \
+    return Math.ceil(Math.max(d.scrollWidth, b.scrollWidth)) + 'x' + Math.ceil(Math.max(d.scrollHeight, b.scrollHeight)); })()";
+
+fn show_popup(button: &gtk::Button, url: &str) {
+    let view = WebView::new();
+    view.set_size_request(320, 240);
+    let popover = gtk::Popover::builder().child(&view).build();
+    popover.set_parent(button);
+    // the popup's page decides its size once it has loaded
+    let sized = Rc::new(Cell::new(false));
+    view.connect_notify_local(Some("is-loading"), move |view, _| {
+        if view.is_loading() || sized.replace(true) {
+            return;
+        }
+        let weak = view.downgrade();
+        glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            let Some(view) = weak.upgrade() else { return };
+            let weak = view.downgrade();
+            view.evaluate(SIZE_JS, move |size| {
+                let (Some(view), Some(size)) = (weak.upgrade(), size) else { return };
+                if let Some((w, h)) = size.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?))) {
+                    view.set_size_request(w.clamp(40, POPUP_MAX.0), h.clamp(40, POPUP_MAX.1));
+                }
+            });
+        });
+    });
+    // window.close() in the popup closes it
+    let p = popover.downgrade();
+    view.connect_closed(move |_| {
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+    });
+    popover.connect_closed(move |p| {
+        if let Some(view) = p.child().and_downcast::<WebView>() {
+            view.close();
+        }
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    view.load_uri(url);
+    popover.popup();
+    view.grab_focus();
+}

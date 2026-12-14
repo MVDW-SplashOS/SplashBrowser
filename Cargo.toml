@@ -14,6 +14,7 @@ publish = false
 splash-engine = { path = "crates/splash-engine" }
 splash-ui = { path = "crates/splash-ui" }
 splash-adblock = { path = "crates/splash-adblock" }
+splash-extensions = { path = "crates/splash-extensions" }
 # Must match the CEF the engine is built against (see .cargo/config.toml).
 cef = "=158.1.1"
 gtk = { package = "gtk4", version = "0.9.7", features = ["v4_16"] }

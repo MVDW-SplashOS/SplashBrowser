@@ -23,6 +23,14 @@ use gtk::{gdk, glib};
 use crate::egl::{Blitter, InPlane};
 use crate::frames::{self, Stats};
 use crate::keys;
+use crate::menu::ContextMenu;
+
+/// The selected text in the focused frame: a text field's selection, else
+/// the document's (nothing from password fields, as in other browsers).
+const SELECTION_JS: &str = "(() => { const e = document.activeElement; \
+    if (e && (e.tagName === 'TEXTAREA' || e.tagName === 'INPUT') && typeof e.selectionStart === 'number') \
+    { return e.type === 'password' ? '' : e.value.substring(e.selectionStart, e.selectionEnd); } \
+    return String(window.getSelection()); })()";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum FrameMode {
@@ -50,6 +58,9 @@ mod imp {
         pub(super) can_go_forward: Cell<bool>,
 
         pub(super) browser: RefCell<Option<cef::Browser>>,
+        /// Pages in the in-memory private session (set before the browser starts).
+        pub(super) private: Cell<bool>,
+        pub(super) context_menu: RefCell<Option<ContextMenu>>,
         pub(super) creating: Cell<bool>,
         pub(super) pending_uri: RefCell<Option<String>>,
         pub(super) close_requested: Cell<bool>,
@@ -92,6 +103,8 @@ mod imp {
                 vec![
                     // A page asked for a new window (target=_blank, window.open).
                     Signal::builder("new-tab-requested").param_types([String::static_type()]).build(),
+                    // A right-click: the menu is in take_context_menu().
+                    Signal::builder("context-menu").build(),
                     // The browser is gone; the widget can be dropped.
                     Signal::builder("closed").build(),
                 ]
@@ -164,6 +177,128 @@ impl Default for WebView {
 impl WebView {
     pub fn new() -> Self {
         glib::Object::new()
+    }
+
+    /// A page in the private session: no cookies, storage, cache or history
+    /// outlive it (see [`crate::end_private_session`]).
+    pub fn new_private() -> Self {
+        let view = Self::new();
+        view.imp().private.set(true);
+        view
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.imp().private.get()
+    }
+
+    /// What the last right-click hit (taken once, in the `context-menu` handler).
+    pub fn take_context_menu(&self) -> Option<ContextMenu> {
+        self.imp().context_menu.take()
+    }
+
+    pub fn connect_context_menu<F: Fn(&Self, &ContextMenu) + 'static>(&self, f: F) -> glib::SignalHandlerId {
+        self.connect_local("context-menu", false, move |values| {
+            let view = values[0].get::<Self>().expect("WebView");
+            if let Some(menu) = view.take_context_menu() {
+                f(&view, &menu);
+            }
+            None
+        })
+    }
+
+    fn focused_frame(&self) -> Option<cef::Frame> {
+        self.imp().browser.borrow().as_ref().and_then(|b| b.focused_frame().or_else(|| b.main_frame()))
+    }
+
+    /// Evaluates a JavaScript expression in the main frame; `done` gets its
+    /// value as a string (`None` if it threw or the page went away first,
+    /// in which case `done` may never run).
+    pub fn evaluate(&self, expression: &str, done: impl FnOnce(Option<String>) + 'static) {
+        if let Some(frame) = self.imp().browser.borrow().as_ref().and_then(|b| b.main_frame()) {
+            crate::query::eval(&frame, expression, done);
+        }
+    }
+
+    // Editing. Chromium's own clipboard does not reach the desktop's from
+    // a windowless browser, so copy and paste go through GTK's clipboard.
+
+    /// Copies the selection to the clipboard.
+    pub fn copy(&self) {
+        self.selection_to_clipboard(false);
+    }
+
+    /// Copies the selection to the clipboard and deletes it.
+    pub fn cut(&self) {
+        self.selection_to_clipboard(true);
+    }
+
+    fn selection_to_clipboard(&self, delete: bool) {
+        let Some(frame) = self.focused_frame() else { return };
+        let weak = self.downgrade();
+        crate::query::eval(&frame.clone(), SELECTION_JS, move |text| {
+            let (Some(view), Some(text)) = (weak.upgrade(), text) else { return };
+            if text.is_empty() {
+                return;
+            }
+            WidgetExt::clipboard(&view).set_text(&text);
+            if delete {
+                frame.del();
+            }
+        });
+    }
+
+    /// Inserts the clipboard's text where the caret is.
+    pub fn paste(&self) {
+        let weak = self.downgrade();
+        WidgetExt::clipboard(self).read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
+            let (Some(view), Ok(Some(text))) = (weak.upgrade(), text) else { return };
+            view.insert_text(&text);
+        });
+    }
+
+    /// Types `text` into the focused field, replacing its selection.
+    pub fn insert_text(&self, text: &str) {
+        if let Some(host) = self.host() {
+            let none = cef::Range { from: u32::MAX, to: u32::MAX };
+            host.ime_commit_text(Some(&text.into()), Some(&none), 0);
+        }
+    }
+
+    /// Puts `text` on the clipboard (links, image addresses).
+    pub fn copy_text(&self, text: &str) {
+        WidgetExt::clipboard(self).set_text(text);
+    }
+
+    pub fn undo(&self) {
+        if let Some(f) = self.focused_frame() {
+            f.undo();
+        }
+    }
+
+    pub fn redo(&self) {
+        if let Some(f) = self.focused_frame() {
+            f.redo();
+        }
+    }
+
+    pub fn delete_selection(&self) {
+        if let Some(f) = self.focused_frame() {
+            f.del();
+        }
+    }
+
+    pub fn select_all(&self) {
+        if let Some(f) = self.focused_frame() {
+            f.select_all();
+        }
+    }
+
+    /// Downloads `url` (an image, a link) as a link on the page would: through
+    /// the download handler.
+    pub fn download_url(&self, url: &str) {
+        if let Some(host) = self.host() {
+            host.start_download(Some(&url.into()));
+        }
     }
 
     // ---- public API ------------------------------------------------------
@@ -317,6 +452,11 @@ impl WebView {
             }
             self.emit_by_name::<()>("closed", &[]);
         }
+    }
+
+    pub(crate) fn show_context_menu(&self, menu: ContextMenu) {
+        self.imp().context_menu.replace(Some(menu));
+        self.emit_by_name::<()>("context-menu", &[]);
     }
 
     pub(crate) fn request_new_tab(&self, uri: &str) {
@@ -479,9 +619,37 @@ impl WebView {
         host.send_key_event(Some(&event));
     }
 
+    /// Copy, cut and paste keys, done through GTK's clipboard. True when
+    /// the key is one (and must not reach the page as well: a paste would
+    /// happen twice, a cut would delete before the copy).
+    fn clipboard_key(&self, keyval: gdk::Key, state: gdk::ModifierType) -> bool {
+        let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+        let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+        if state.contains(gdk::ModifierType::ALT_MASK) {
+            return false;
+        }
+        match keyval.to_lower() {
+            gdk::Key::v if ctrl => self.paste(),
+            gdk::Key::Insert if shift && !ctrl => self.paste(),
+            gdk::Key::x if ctrl && !shift => self.cut(),
+            gdk::Key::Delete if shift && !ctrl => self.cut(),
+            // the page still sees the key (its copy event), then the selection
+            // goes to the desktop's clipboard
+            gdk::Key::c | gdk::Key::Insert if ctrl && !shift => {
+                self.copy();
+                return false;
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// One key press as cefclient's GTK port sends it: RAWKEYDOWN, then CHAR.
     fn key_press(&self, keyval: gdk::Key, keycode: u32, state: gdk::ModifierType) {
         use cef::sys::cef_key_event_type_t as K;
+        if self.clipboard_key(keyval, state) {
+            return;
+        }
         let vk = self.windows_key_code(keyval, keycode);
         self.send_key(K::KEYEVENT_RAWKEYDOWN, vk, keycode, 0, state);
         let ch = keys::character(keyval);
