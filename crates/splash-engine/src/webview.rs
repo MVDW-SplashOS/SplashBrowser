@@ -126,7 +126,9 @@ mod imp {
             SIGNALS.get_or_init(|| {
                 vec![
                     // A page asked for a new window (target=_blank, window.open).
-                    Signal::builder("new-tab-requested").param_types([String::static_type(), bool::static_type()]).build(),
+                    Signal::builder("new-tab-requested")
+                        .param_types([String::static_type(), bool::static_type()])
+                        .build(),
                     // A right-click: the menu is in take_context_menu().
                     Signal::builder("context-menu").build(),
                     // The page asked for Picture-in-Picture (true) or to leave it.

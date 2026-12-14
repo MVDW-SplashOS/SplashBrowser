@@ -18,9 +18,9 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use splash_engine::WebView;
 
-use crate::prefs::{self, Prefs};
 use crate::bookmarks::{self, Target};
 use crate::context_menu::{self, Command};
+use crate::prefs::{self, Prefs};
 use crate::tab_groups::{self, Edit, Group, GroupId};
 use crate::{address, downloads, extensions, favicons, ui};
 
@@ -768,7 +768,9 @@ impl Inner {
         if self.pips.borrow().iter().any(|(v, _)| v == view) {
             return;
         }
-        let Some(holder) = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.holder.clone()) else { return };
+        let Some(holder) = self.tabs.borrow().iter().find(|t| &t.view == view).map(|t| t.holder.clone()) else {
+            return;
+        };
         let back = gtk::Button::builder().label("Back to Tab").halign(gtk::Align::Center).css_classes(["pill"]).build();
         let placeholder = adw::StatusPage::builder()
             .icon_name("view-restore-symbolic")
@@ -1189,67 +1191,104 @@ impl Inner {
             });
             actions.add_action(&action);
         };
-        add("new-right", None, Box::new(|s, page, _| {
-            let group = s.group_of(page);
-            let at = s.tab_view.page_position(page);
-            let tab = s.add_tab(&s.prefs.start_page(), true);
-            let new = s.page_of(tab);
-            s.move_page(&new, at + 1);
-            s.place_in_group(&new, group);
-            s.focus_address();
-        }));
-        add("reload", None, Box::new(|s, page, _| {
-            if let Some(v) = s.tab_for_page(page) {
-                v.reload();
-            }
-        }));
-        add("duplicate", None, Box::new(|s, page, _| {
-            let Some(view) = s.tab_for_page(page) else { return };
-            let (group, at) = (s.group_of(page), s.tab_view.page_position(page));
-            let tab = s.add_tab(&view.uri(), true);
-            let new = s.page_of(tab);
-            s.move_page(&new, at + 1);
-            s.place_in_group(&new, group);
-        }));
-        add("pin", None, Box::new(|s, page, _| {
-            if !page.is_pinned() && s.group_of(page).is_some() {
-                s.place_in_group(page, None);
-            }
-            s.tab_view.set_page_pinned(page, !page.is_pinned());
-        }));
+        add(
+            "new-right",
+            None,
+            Box::new(|s, page, _| {
+                let group = s.group_of(page);
+                let at = s.tab_view.page_position(page);
+                let tab = s.add_tab(&s.prefs.start_page(), true);
+                let new = s.page_of(tab);
+                s.move_page(&new, at + 1);
+                s.place_in_group(&new, group);
+                s.focus_address();
+            }),
+        );
+        add(
+            "reload",
+            None,
+            Box::new(|s, page, _| {
+                if let Some(v) = s.tab_for_page(page) {
+                    v.reload();
+                }
+            }),
+        );
+        add(
+            "duplicate",
+            None,
+            Box::new(|s, page, _| {
+                let Some(view) = s.tab_for_page(page) else { return };
+                let (group, at) = (s.group_of(page), s.tab_view.page_position(page));
+                let tab = s.add_tab(&view.uri(), true);
+                let new = s.page_of(tab);
+                s.move_page(&new, at + 1);
+                s.place_in_group(&new, group);
+            }),
+        );
+        add(
+            "pin",
+            None,
+            Box::new(|s, page, _| {
+                if !page.is_pinned() && s.group_of(page).is_some() {
+                    s.place_in_group(page, None);
+                }
+                s.tab_view.set_page_pinned(page, !page.is_pinned());
+            }),
+        );
         add("group-new", None, Box::new(|s, page, _| s.new_group(page)));
-        add("group-add", Some(glib::VariantTy::UINT32), Box::new(|s, page, arg| {
-            if let Some(id) = arg.and_then(|a| a.get::<u32>()) {
-                s.set_group(page, Some(id));
-            }
-        }));
-        add("group-remove", None, Box::new(|s, page, _| {
-            // out of the group's run of tabs, after its last one
-            let Some(id) = s.group_of(page) else { return };
-            let others: Vec<_> = s.members(id).into_iter().filter(|p| p != page).collect();
-            if let Some(last) = others.last() {
-                let (at, last) = (s.tab_view.page_position(page), s.tab_view.page_position(last));
-                s.move_page(page, if at > last { at } else { last });
-            }
-            s.place_in_group(page, None);
-        }));
-        add("close", None, Box::new(|s, page, _| {
-            s.tab_view.close_page(page);
-        }));
-        add("close-others", None, Box::new(|s, page, _| {
-            let tv = &s.tab_view;
-            let others: Vec<_> = (0..tv.n_pages()).map(|i| tv.nth_page(i)).filter(|p| p != page && !p.is_pinned()).collect();
-            for p in others {
-                tv.close_page(&p);
-            }
-        }));
-        add("close-right", None, Box::new(|s, page, _| {
-            let tv = &s.tab_view;
-            let right: Vec<_> = (tv.page_position(page) + 1..tv.n_pages()).map(|i| tv.nth_page(i)).collect();
-            for p in right {
-                tv.close_page(&p);
-            }
-        }));
+        add(
+            "group-add",
+            Some(glib::VariantTy::UINT32),
+            Box::new(|s, page, arg| {
+                if let Some(id) = arg.and_then(|a| a.get::<u32>()) {
+                    s.set_group(page, Some(id));
+                }
+            }),
+        );
+        add(
+            "group-remove",
+            None,
+            Box::new(|s, page, _| {
+                // out of the group's run of tabs, after its last one
+                let Some(id) = s.group_of(page) else { return };
+                let others: Vec<_> = s.members(id).into_iter().filter(|p| p != page).collect();
+                if let Some(last) = others.last() {
+                    let (at, last) = (s.tab_view.page_position(page), s.tab_view.page_position(last));
+                    s.move_page(page, if at > last { at } else { last });
+                }
+                s.place_in_group(page, None);
+            }),
+        );
+        add(
+            "close",
+            None,
+            Box::new(|s, page, _| {
+                s.tab_view.close_page(page);
+            }),
+        );
+        add(
+            "close-others",
+            None,
+            Box::new(|s, page, _| {
+                let tv = &s.tab_view;
+                let others: Vec<_> =
+                    (0..tv.n_pages()).map(|i| tv.nth_page(i)).filter(|p| p != page && !p.is_pinned()).collect();
+                for p in others {
+                    tv.close_page(&p);
+                }
+            }),
+        );
+        add(
+            "close-right",
+            None,
+            Box::new(|s, page, _| {
+                let tv = &s.tab_view;
+                let right: Vec<_> = (tv.page_position(page) + 1..tv.n_pages()).map(|i| tv.nth_page(i)).collect();
+                for p in right {
+                    tv.close_page(&p);
+                }
+            }),
+        );
         self.window.insert_action_group("tab", Some(&actions));
 
         let menu = gio::Menu::new();
@@ -1271,7 +1310,11 @@ impl Inner {
                 if !others.is_empty() {
                     let sub = gio::Menu::new();
                     for (i, g) in others.iter().enumerate() {
-                        let label = if g.name.is_empty() { format!("{} group {}", g.color.name(), i + 1) } else { g.name.clone() };
+                        let label = if g.name.is_empty() {
+                            format!("{} group {}", g.color.name(), i + 1)
+                        } else {
+                            g.name.clone()
+                        };
                         let item = gio::MenuItem::new(Some(&label), None);
                         item.set_action_and_target_value(Some("tab.group-add"), Some(&g.id.to_variant()));
                         item.set_icon(&tab_groups::dot(g.color));

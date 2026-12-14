@@ -88,18 +88,12 @@ fn registry() -> Registry {
 
 /// The Web Store's servers, through the same HTTP client as list updates.
 fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout(Duration::from_secs(300))
-        .build();
+    let agent =
+        ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(20)).timeout(Duration::from_secs(300)).build();
     let response = agent.get(url).call().map_err(|e| e.to_string())?;
     let mut body = Vec::new();
     use std::io::Read;
-    response
-        .into_reader()
-        .take(256 << 20)
-        .read_to_end(&mut body)
-        .map_err(|e| e.to_string())?;
+    response.into_reader().take(256 << 20).read_to_end(&mut body).map_err(|e| e.to_string())?;
     Ok(body)
 }
 
@@ -187,10 +181,7 @@ pub fn install(parent: &gtk::Widget, id: &str, name: &str, done: impl FnOnce(boo
             }
         }
         body.push_str("\nThe browser restarts to start it.");
-        let ask = adw::AlertDialog::builder()
-            .heading(format!("Add “{}”?", m.name))
-            .body(body.trim_end())
-            .build();
+        let ask = adw::AlertDialog::builder().heading(format!("Add “{}”?", m.name)).body(body.trim_end()).build();
         ask.add_responses(&[("cancel", "Cancel"), ("add", "Add Extension")]);
         ask.set_response_appearance("add", adw::ResponseAppearance::Suggested);
         ask.set_default_response(Some("add"));
@@ -358,7 +349,9 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
             row.set_text("");
             install(&p, &id, "", |_| {});
         }
-        None => error_dialog(&p, "Not an extension", "Paste an extension's address from the Chrome Web Store, or its ID."),
+        None => {
+            error_dialog(&p, "Not an extension", "Paste an extension's address from the Chrome Web Store, or its ID.")
+        }
     });
     add.add(&link);
     let folder = adw::ActionRow::builder()
@@ -387,12 +380,7 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
     view.add_top_bar(&adw::HeaderBar::new());
     view.add_top_bar(&banner);
     view.set_content(Some(&page));
-    let dialog = adw::Dialog::builder()
-        .title("Extensions")
-        .content_width(560)
-        .content_height(620)
-        .child(&view)
-        .build();
+    let dialog = adw::Dialog::builder().title("Extensions").content_width(560).content_height(620).child(&view).build();
     let _ = dialog_cell.set(dialog.clone());
     dialog.present(Some(parent));
 }
@@ -508,11 +496,8 @@ pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Box {
 }
 
 fn pinned_button(e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Button {
-    let button = gtk::Button::builder()
-        .child(&action_icon(e, 16))
-        .tooltip_text(action_title(e))
-        .css_classes(["flat"])
-        .build();
+    let button =
+        gtk::Button::builder().child(&action_icon(e, 16)).tooltip_text(action_title(e)).css_classes(["flat"]).build();
     let run = action_handler(e, open_tab.clone());
     button.connect_clicked(move |b| run(b.upcast_ref()));
     // right click: options, unpin, manage
@@ -537,18 +522,43 @@ fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc
         .build();
     let popover = gtk::Popover::builder().child(&list).build();
     button.set_popover(Some(&popover));
-    let heading = gtk::Label::builder().label("Extensions").xalign(0.0).css_classes(["heading"]).margin_start(6).margin_bottom(4).build();
+    let heading = gtk::Label::builder()
+        .label("Extensions")
+        .xalign(0.0)
+        .css_classes(["heading"])
+        .margin_start(6)
+        .margin_bottom(4)
+        .build();
     list.append(&heading);
     if running.is_empty() {
-        list.append(&gtk::Label::builder().label("None of them has a button").css_classes(["dim-label"]).margin_top(6).margin_bottom(6).build());
+        list.append(
+            &gtk::Label::builder()
+                .label("None of them has a button")
+                .css_classes(["dim-label"])
+                .margin_top(6)
+                .margin_bottom(6)
+                .build(),
+        );
     }
     let registry = registry();
     for e in running {
         let row = gtk::Box::builder().spacing(4).build();
         let content = gtk::Box::builder().spacing(8).build();
         content.append(&action_icon(e, 16));
-        content.append(&gtk::Label::builder().label(&e.manifest.name).ellipsize(gtk::pango::EllipsizeMode::End).xalign(0.0).hexpand(true).build());
-        let open = gtk::Button::builder().child(&content).tooltip_text(action_title(e)).css_classes(["flat"]).hexpand(true).build();
+        content.append(
+            &gtk::Label::builder()
+                .label(&e.manifest.name)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .xalign(0.0)
+                .hexpand(true)
+                .build(),
+        );
+        let open = gtk::Button::builder()
+            .child(&content)
+            .tooltip_text(action_title(e))
+            .css_classes(["flat"])
+            .hexpand(true)
+            .build();
         let run = action_handler(e, open_tab.clone());
         let (b, p) = (button.downgrade(), popover.downgrade());
         open.connect_clicked(move |_| {
@@ -599,7 +609,14 @@ fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc
     button
 }
 
-fn extension_menu(button: &gtk::Widget, x: f64, y: f64, e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) {
+fn extension_menu(
+    button: &gtk::Widget,
+    x: f64,
+    y: f64,
+    e: &Extension,
+    open_tab: Rc<dyn Fn(&str)>,
+    manage: Rc<dyn Fn()>,
+) {
     let model = gio::Menu::new();
     let actions = gio::SimpleActionGroup::new();
     let add = |label: &str, name: &str, f: Box<dyn Fn()>| {
@@ -613,10 +630,14 @@ fn extension_menu(button: &gtk::Widget, x: f64, y: f64, e: &Extension, open_tab:
         add("Options", "options", Box::new(move || open_tab(&url)));
     }
     let id = e.id.clone();
-    add("Unpin", "unpin", Box::new(move || {
-        let id = id.clone();
-        glib::idle_add_local_once(move || set_pinned(&id, false));
-    }));
+    add(
+        "Unpin",
+        "unpin",
+        Box::new(move || {
+            let id = id.clone();
+            glib::idle_add_local_once(move || set_pinned(&id, false));
+        }),
+    );
     add("Manage Extensions", "manage", Box::new(move || manage()));
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("ext", Some(&actions));
@@ -652,7 +673,9 @@ fn show_popup(button: &gtk::Widget, url: &str) {
             let weak = view.downgrade();
             view.evaluate(SIZE_JS, move |size| {
                 let (Some(view), Some(size)) = (weak.upgrade(), size) else { return };
-                if let Some((w, h)) = size.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?))) {
+                if let Some((w, h)) =
+                    size.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)))
+                {
                     view.set_size_request(w.clamp(40, POPUP_MAX.0), h.clamp(40, POPUP_MAX.1));
                 }
             });

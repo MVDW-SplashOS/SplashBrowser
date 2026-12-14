@@ -232,8 +232,13 @@ impl Bookmarks {
     }
 
     fn save(&self) -> std::io::Result<()> {
-        let items: Vec<Value> =
-            self.0.items.borrow().iter().map(|b| json!({ "title": b.title, "url": b.url, "folder": b.folder })).collect();
+        let items: Vec<Value> = self
+            .0
+            .items
+            .borrow()
+            .iter()
+            .map(|b| json!({ "title": b.title, "url": b.url, "folder": b.folder }))
+            .collect();
         let text = serde_json::to_string_pretty(&json!({
             "show-bar": self.0.bar.get(),
             "folders": *self.0.folders.borrow(),
@@ -474,11 +479,7 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
 }
 
 fn icon_label(icon: &gtk::Image, text: &str) -> gtk::Box {
-    let label = gtk::Label::builder()
-        .label(text)
-        .ellipsize(gtk::pango::EllipsizeMode::End)
-        .max_width_chars(24)
-        .build();
+    let label = gtk::Label::builder().label(text).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build();
     let content = gtk::Box::builder().spacing(6).build();
     content.append(icon);
     content.append(&label);
@@ -491,7 +492,9 @@ fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
     let popover = gtk::Popover::builder().child(&list).has_arrow(false).css_classes(["menu"]).build();
     let items = store().items_in(name);
     if items.is_empty() {
-        list.append(&gtk::Label::builder().label("Empty").css_classes(["dim-label"]).margin_top(6).margin_bottom(6).build());
+        list.append(
+            &gtk::Label::builder().label("Empty").css_classes(["dim-label"]).margin_top(6).margin_bottom(6).build(),
+        );
     }
     for b in items {
         let button = bar_button(&b, open.clone(), private);
@@ -687,7 +690,11 @@ mod tests {
             again.items(),
             vec![
                 Bookmark { title: "Example Domain".into(), url: "https://example.com/".into(), folder: String::new() },
-                Bookmark { title: "https://two.example/".into(), url: "https://two.example/".into(), folder: String::new() },
+                Bookmark {
+                    title: "https://two.example/".into(),
+                    url: "https://two.example/".into(),
+                    folder: String::new()
+                },
             ]
         );
         assert!(again.bar_visible());
@@ -703,7 +710,10 @@ mod tests {
         b.add("A", "https://a.example/");
         b.add("B", "https://b.example/");
         b.update("https://a.example/", "Renamed", "https://b.example/");
-        assert_eq!(b.items(), vec![Bookmark { title: "Renamed".into(), url: "https://b.example/".into(), folder: String::new() }]);
+        assert_eq!(
+            b.items(),
+            vec![Bookmark { title: "Renamed".into(), url: "https://b.example/".into(), folder: String::new() }]
+        );
         let changes = Rc::new(Cell::new(0));
         let c = changes.clone();
         b.connect_changed(move || c.set(c.get() + 1));

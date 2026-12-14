@@ -183,7 +183,13 @@ impl Registry {
             self.entries.push(json!({ "id": id, "enabled": true }));
         }
         self.save()?;
-        Ok(Extension { id: id.to_string(), source: Source::Store, enabled: true, dir: ext_dir.join("current"), manifest })
+        Ok(Extension {
+            id: id.to_string(),
+            source: Source::Store,
+            enabled: true,
+            dir: ext_dir.join("current"),
+            manifest,
+        })
     }
 
     /// Adds an extension from a folder (it is loaded from there).
@@ -200,7 +206,8 @@ impl Registry {
         let id = match key {
             Some(k) => {
                 use base64::Engine;
-                let bytes = base64::engine::general_purpose::STANDARD.decode(k.trim()).map_err(|e| format!("key: {e}"))?;
+                let bytes =
+                    base64::engine::general_purpose::STANDARD.decode(k.trim()).map_err(|e| format!("key: {e}"))?;
                 crx::id_from_bytes(&bytes)
             }
             None => crx::id_from_bytes(dir.as_os_str().as_encoded_bytes()),
@@ -361,9 +368,8 @@ pub fn id_from_input(input: &str) -> Option<String> {
         return Some(input.to_string());
     }
     let path = input.split(['?', '#']).next()?;
-    let is_store = ["chromewebstore.google.com/detail/", "chrome.google.com/webstore/detail/"]
-        .iter()
-        .any(|p| path.contains(p));
+    let is_store =
+        ["chromewebstore.google.com/detail/", "chrome.google.com/webstore/detail/"].iter().any(|p| path.contains(p));
     is_store.then(|| path.trim_end_matches('/').rsplit('/').find(|s| crx::is_id(s)).map(String::from)).flatten()
 }
 
@@ -384,7 +390,8 @@ mod tests {
         let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
         assert_eq!(id_from_input(id).as_deref(), Some(id));
         assert_eq!(
-            id_from_input(&format!("https://chromewebstore.google.com/detail/ublock-origin-lite/{id}?hl=en")).as_deref(),
+            id_from_input(&format!("https://chromewebstore.google.com/detail/ublock-origin-lite/{id}?hl=en"))
+                .as_deref(),
             Some(id)
         );
         assert_eq!(id_from_input(&format!("https://chrome.google.com/webstore/detail/x/{id}/")).as_deref(), Some(id));

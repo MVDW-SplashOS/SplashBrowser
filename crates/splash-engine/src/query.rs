@@ -70,7 +70,13 @@ pub(crate) fn on_renderer_message(frame: &mut Frame, message: &ProcessMessage) -
     {
         let (mut value, mut exception) = (None, None);
         let wrapped = format!("String((() => {{ return ({code}); }})())");
-        context.eval(Some(&wrapped.as_str().into()), Some(&"splash-eval".into()), 1, Some(&mut value), Some(&mut exception));
+        context.eval(
+            Some(&wrapped.as_str().into()),
+            Some(&"splash-eval".into()),
+            1,
+            Some(&mut value),
+            Some(&mut exception),
+        );
         if exception.is_none() {
             result = value.filter(|v| v.is_string() == 1).map(|v| CefString::from(&v.string_value()).to_string());
         }

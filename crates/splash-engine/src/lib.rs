@@ -25,22 +25,22 @@ mod downloads;
 mod egl;
 mod frames;
 mod keys;
+mod media;
 mod menu;
+mod pip;
 mod pump;
 mod query;
 mod runtime;
 mod selftest;
 mod store;
-mod media;
-mod pip;
 mod webview;
 
 pub use adblock::set_content_blocking;
+pub use client::end_private_session;
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
     set_download_observer, set_scheme_handler,
 };
-pub use client::end_private_session;
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use runtime::{Config, Runtime, run_subprocess};
 pub use selftest::run as selftest_dmabuf;

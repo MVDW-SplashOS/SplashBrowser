@@ -158,7 +158,8 @@ impl Crx {
         message.extend_from_slice(signed_data);
         message.extend_from_slice(archive);
 
-        let proof = proofs.iter().find(|p| id_from_bytes(&p.key) == id).ok_or("no signature from the developer's key")?;
+        let proof =
+            proofs.iter().find(|p| id_from_bytes(&p.key) == id).ok_or("no signature from the developer's key")?;
         let key = spki_key(&proof.key).ok_or("unreadable public key")?;
         let algorithm: &dyn signature::VerificationAlgorithm =
             if proof.rsa { &signature::RSA_PKCS1_2048_8192_SHA256 } else { &signature::ECDSA_P256_SHA256_ASN1 };
@@ -299,7 +300,8 @@ pub(crate) mod tests {
 
     #[test]
     fn verifies_and_unpacks() {
-        let archive = zip_of(&[("manifest.json", r#"{"name":"T","version":"1.0","manifest_version":3}"#), ("js/a.js", "1")]);
+        let archive =
+            zip_of(&[("manifest.json", r#"{"name":"T","version":"1.0","manifest_version":3}"#), ("js/a.js", "1")]);
         let (bytes, id) = make_crx(&archive, false);
         let crx = Crx::parse(bytes, Some(&id)).unwrap();
         assert_eq!(crx.id, id);
@@ -359,6 +361,13 @@ fn real_store_package() {
     let _ = std::fs::remove_dir_all(&dir);
     crx.unpack(&dir).unwrap();
     let m = crate::Manifest::read(&dir).unwrap();
-    println!("{} {} ({}), popup {:?}, warnings {:?}", crx.id, m.name, m.version, m.action.clone().and_then(|a| a.popup), m.warnings());
+    println!(
+        "{} {} ({}), popup {:?}, warnings {:?}",
+        crx.id,
+        m.name,
+        m.version,
+        m.action.clone().and_then(|a| a.popup),
+        m.warnings()
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }

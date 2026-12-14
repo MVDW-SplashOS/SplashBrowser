@@ -183,10 +183,7 @@ impl Manifest {
             description: text(&v["description"]),
             manifest_version: v["manifest_version"].as_u64().unwrap_or(0),
             icon: best_icon(&v["icons"]).or_else(|| action.as_ref().and_then(|a| a.icon.clone())),
-            options_page: v["options_ui"]["page"]
-                .as_str()
-                .or_else(|| v["options_page"].as_str())
-                .map(String::from),
+            options_page: v["options_ui"]["page"].as_str().or_else(|| v["options_page"].as_str()).map(String::from),
             action,
             permissions,
         }
@@ -200,13 +197,19 @@ impl Manifest {
     /// The permissions in words, as Chrome lists them before installing.
     pub fn warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
-        let all_sites = self.permissions.iter().any(|p| {
-            matches!(p.as_str(), "<all_urls>" | "*://*/*" | "http://*/*" | "https://*/*" | "file:///*")
-        });
+        let all_sites = self
+            .permissions
+            .iter()
+            .any(|p| matches!(p.as_str(), "<all_urls>" | "*://*/*" | "http://*/*" | "https://*/*" | "file:///*"));
         let sites: Vec<&str> = self
             .permissions
             .iter()
-            .filter(|p| p.contains("://") && !p.starts_with("*://*/") && !p.starts_with("http://*/") && !p.starts_with("https://*/"))
+            .filter(|p| {
+                p.contains("://")
+                    && !p.starts_with("*://*/")
+                    && !p.starts_with("http://*/")
+                    && !p.starts_with("https://*/")
+            })
             .map(|p| p.split("://").nth(1).unwrap_or(p).split('/').next().unwrap_or(p))
             .collect();
         if all_sites {

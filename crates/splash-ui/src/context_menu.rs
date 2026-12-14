@@ -84,7 +84,13 @@ pub fn show(view: &WebView, menu: &ContextMenu, private: bool, run: Rc<dyn Fn(Co
         add(&s, &format!("Copy {noun} Address"), "media-copy", openable, Box::new(move || v2.copy_text(&s2)));
         if media.kind == MediaKind::Video {
             let (v3, s3) = (v.clone(), src.clone());
-            add(&s, "Picture-in-Picture", "media-pip", true, Box::new(move || v3.toggle_picture_in_picture(Some(&s3), |_| {})));
+            add(
+                &s,
+                "Picture-in-Picture",
+                "media-pip",
+                true,
+                Box::new(move || v3.toggle_picture_in_picture(Some(&s3), |_| {})),
+            );
         }
         model.append_section(None, &s);
     }

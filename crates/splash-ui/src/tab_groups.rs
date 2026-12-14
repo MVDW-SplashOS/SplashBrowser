@@ -139,7 +139,10 @@ pub fn chip(group: &Group, count: usize) -> gtk::Button {
         (false, true) => format!("{} · {count}", group.name),
     };
     let tooltip = match (group.name.is_empty(), group.collapsed.is_some()) {
-        (_, true) => format!("{} — {count} tabs, collapsed. Click to expand", if group.name.is_empty() { "Group" } else { &group.name }),
+        (_, true) => format!(
+            "{} — {count} tabs, collapsed. Click to expand",
+            if group.name.is_empty() { "Group" } else { &group.name }
+        ),
         (true, false) => "Group — click to collapse, right-click to edit".into(),
         (false, false) => format!("{} — click to collapse, right-click to edit", group.name),
     };

@@ -72,9 +72,11 @@ fn main() -> ExitCode {
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         // the switch is a comma-separated list
-        .filter(|p| !p.contains(',') || {
-            log::warn!("extension folder {p} has a comma in its path: not loaded");
-            false
+        .filter(|p| {
+            !p.contains(',') || {
+                log::warn!("extension folder {p} has a comma in its path: not loaded");
+                false
+            }
         })
         .collect();
     if !paths.is_empty() {

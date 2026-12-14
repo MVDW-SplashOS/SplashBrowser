@@ -3,12 +3,12 @@
 
 pub mod address;
 pub mod bookmarks;
-pub mod extensions;
-mod favicons;
-mod tab_groups;
 mod context_menu;
 pub mod downloads;
+pub mod extensions;
+mod favicons;
 pub mod prefs;
+mod tab_groups;
 // The shared SplashOS template (same file in every app): keep it verbatim.
 #[rustfmt::skip]
 pub mod ui;
