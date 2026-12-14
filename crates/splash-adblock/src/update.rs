@@ -188,6 +188,8 @@ mod tests {
         assert!(fetch_resources(&dir, |_| Ok("[]".into())).is_err());
         let good = serde_json::to_string(&vec![serde_json::json!({"name": "x"}); 12]).unwrap();
         fetch_resources(&dir, |_| Ok(good.clone())).unwrap();
+        // (the file is newer than `now`)
+        let now = SystemTime::now();
         assert!(!resources_due(&dir, now));
         assert!(resources_due(&dir, now + RESOURCES_AGE + Duration::from_secs(60)));
         std::fs::remove_dir_all(&dir).unwrap();
