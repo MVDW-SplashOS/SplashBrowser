@@ -35,7 +35,7 @@ by hand there), not by one run of the script.
 
 | patch | why |
 |---|---|
-| `extensions-tab-events-{chromium,cef}.patch` | `tabs.onUpdated`/`tabs.onRemoved` for windowless (Alloy) pages, which are in no tab strip: extensions that inject on page load (Passbolt) now see them |
+| `extension-tabs-{chromium,cef}.patch` | Windowless (Alloy) pages, which are in no tab strip, as tabs to extensions: `tabs.onUpdated`/`onRemoved`/`onActivated` (Passbolt injects on page load), `tabs.query` lists them, and the active one is the one SplashBrowser says is in front. Adds `cef_splash_set_active_tab`, `cef_splash_hide_from_extensions` (popups) and `cef_splash_extension_action_clicked` (`action.onClicked`, with `activeTab`) to libcef; SplashBrowser finds them with dlsym (`splash-engine/src/extension_tabs.rs`) |
 
 ## Tools
 

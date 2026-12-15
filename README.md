@@ -182,16 +182,16 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
   CPU frames are used there. Test on real hardware.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
-  With the SplashOS CEF build (`engine/patches/splash`) they do have tab ids:
-  `tabs.onUpdated`/`onRemoved` fire for them, `sender.tab` is set and
-  `scripting.executeScript` by tab id works (Passbolt injects on its server
-  page). Still missing: `tabs.query` for the active tab, tab windows, and
-  `action.onClicked`; buttons
-  without a popup say so (the Google Picture-in-Picture one is mapped to the
-  built-in feature). Popups see themselves as the current tab, so popups that act on
-  the page ("not a website" in uBlock Origin Lite) don't know it. Extension
-  APIs that open Chrome windows or dialogs (`chrome.windows`, permission
-  requests) are unsupported. `chrome://extensions` does not load.
+  With the SplashOS CEF build (`engine/patches/splash`) extensions see them
+  as tabs all the same: `tabs.onUpdated`/`onRemoved`/`onActivated` fire,
+  `tabs.query({active: true})` gives the tab in front of the window last
+  used (popups are no tabs), `scripting.executeScript` by tab id works, and
+  buttons without a popup send `action.onClicked` with `activeTab`. With a
+  stock CEF those buttons say they cannot work (the Google
+  Picture-in-Picture one is mapped to the built-in feature). All tabs count
+  as one window's, without an index; APIs that open Chrome windows or
+  dialogs (`chrome.windows`, permission requests) are unsupported.
+  `chrome://extensions` does not load.
 - HTTPS-First (Settings: Always Use Secure Connections, on by default):
   http:// addresses load over https:// when the site supports it; else a
   page asks before opening the site over http:// (for that site until the

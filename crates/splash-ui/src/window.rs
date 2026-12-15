@@ -446,6 +446,10 @@ impl Inner {
             }
         });
         if !self.private {
+            let this = Rc::downgrade(self);
+            extensions::set_current_tab_source(self.window.upcast_ref(), move || {
+                this.upgrade().and_then(|t| t.current())
+            });
             let buttons = extensions::toolbar(open_tab, manage.clone());
             buttons.insert_before(&self.nav, Some(&self.menu_button));
             ui::action(app, w, "win", "extensions", &[], move || manage());
@@ -586,6 +590,14 @@ impl Inner {
             }
         });
 
+        // the tab in front in the window last used is the extensions' active tab
+        let this = Rc::downgrade(self);
+        self.window.connect_is_active_notify(move |w| {
+            if let Some(view) = this.upgrade().and_then(|t| t.current()).filter(|_| w.is_active()) {
+                view.set_active_for_extensions();
+            }
+        });
+
         let this = Rc::downgrade(self);
         self.tab_view.connect_indicator_activated(move |_, page| {
             if let Some(view) = this.upgrade().and_then(|t| t.tab_for_page(page)) {
@@ -600,6 +612,9 @@ impl Inner {
                 // its address
                 if let Some(view) = this.current() {
                     view.grab_focus();
+                    if this.window.is_active() {
+                        view.set_active_for_extensions();
+                    }
                 }
                 this.sync_header();
             }

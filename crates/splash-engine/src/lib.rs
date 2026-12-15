@@ -23,6 +23,7 @@ mod adblock;
 mod client;
 mod downloads;
 mod egl;
+mod extension_tabs;
 mod frames;
 mod https_first;
 mod keys;

@@ -387,6 +387,29 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
 
 // ---- toolbar ---------------------------------------------------------------
 
+type CurrentTab = Rc<dyn Fn() -> Option<WebView>>;
+
+thread_local! {
+    /// Each browser window's page in front, for its toolbar buttons.
+    static CURRENT_TABS: RefCell<Vec<(glib::WeakRef<gtk::Window>, CurrentTab)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Tells the toolbar buttons in `window` which page is in front there.
+pub fn set_current_tab_source(window: &gtk::Window, current: impl Fn() -> Option<WebView> + 'static) {
+    CURRENT_TABS.with_borrow_mut(|l| {
+        l.retain(|(w, _)| w.upgrade().is_some());
+        l.push((window.downgrade(), Rc::new(current)));
+    });
+}
+
+/// The page in front in the window of `widget`.
+fn current_tab(widget: &gtk::Widget) -> Option<WebView> {
+    let window = widget.root().and_downcast::<gtk::Window>()?;
+    let current = CURRENT_TABS
+        .with_borrow(|l| l.iter().find(|(w, _)| w.upgrade().as_ref() == Some(&window)).map(|(_, c)| c.clone()))?;
+    current()
+}
+
 /// What clicking an extension's toolbar action does, given the widget its
 /// popup hangs from.
 fn action_handler(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc<dyn Fn(&gtk::Widget)> {
@@ -402,15 +425,19 @@ fn action_handler(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc<dyn Fn(&gtk::
             let _ = w.activate_action("win.picture-in-picture", None);
         });
     }
-    // Chrome tells the extension about the click (action.onClicked) and the
-    // current tab; CEF pages are not Chrome tabs
-    let (name, options) = (e.manifest.name.clone(), e.manifest.options_page.clone().map(|o| e.url(&o)));
+    // Chrome tells the extension about the click (action.onClicked) with the
+    // current tab; SplashOS's CEF can (see splash_engine::extension_tabs)
+    let (id, name, options) =
+        (e.id.clone(), e.manifest.name.clone(), e.manifest.options_page.clone().map(|o| e.url(&o)));
     Rc::new(move |w| {
+        if current_tab(w).is_some_and(|view| view.run_extension_action(&id)) {
+            return;
+        }
         let dialog = adw::AlertDialog::builder()
             .heading(format!("“{name}” Has No Menu Here"))
             .body(
-                "This extension's button acts on Chrome's current tab, which SplashBrowser cannot offer yet. \
-                 Its work on pages (content scripts) still runs.",
+                "This extension's button acts on the current tab, which this build of SplashBrowser's engine \
+                 cannot offer. Its work on pages (content scripts) still runs.",
             )
             .build();
         dialog.add_response("close", "Close");
@@ -663,6 +690,8 @@ const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document
 
 fn show_popup(button: &gtk::Widget, url: &str) {
     let view = WebView::new();
+    // to the extension, the tab in front stays the current tab
+    view.hide_from_extensions();
     view.set_size_request(320, 240);
     let popover = gtk::Popover::builder().child(&view).build();
     popover.set_parent(button);

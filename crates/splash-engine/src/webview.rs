@@ -102,6 +102,10 @@ mod imp {
         pub(super) creating: Cell<bool>,
         pub(super) pending_uri: RefCell<Option<String>>,
         pub(super) close_requested: Cell<bool>,
+        /// No tab to extensions (an extension's popup).
+        pub(super) hidden_from_extensions: Cell<bool>,
+        /// Became the active tab before its browser existed.
+        pub(super) active_for_extensions: Cell<bool>,
         pub(super) closed: Cell<bool>,
 
         pub(super) size: Cell<(i32, i32)>,
@@ -441,6 +445,32 @@ impl WebView {
         }
     }
 
+    /// The user has this page in front: it is the active tab to extensions
+    /// (with SplashOS's CEF, see `extension_tabs`).
+    pub fn set_active_for_extensions(&self) {
+        match self.cef_browser() {
+            Some(b) => {
+                crate::extension_tabs::set_active_tab(b.identifier());
+            }
+            None => self.imp().active_for_extensions.set(true),
+        }
+    }
+
+    /// This page is no tab to extensions (an extension's popup). Call before
+    /// loading.
+    pub fn hide_from_extensions(&self) {
+        self.imp().hidden_from_extensions.set(true);
+        if let Some(b) = self.cef_browser() {
+            crate::extension_tabs::hide_from_extensions(b.identifier());
+        }
+    }
+
+    /// Tells an extension its toolbar button was clicked with this page in
+    /// front (`action.onClicked`); false when this CEF cannot.
+    pub fn run_extension_action(&self, extension_id: &str) -> bool {
+        self.cef_browser().is_some_and(|b| crate::extension_tabs::action_clicked(b.identifier(), extension_id))
+    }
+
     pub fn is_closed(&self) -> bool {
         self.imp().closed.get()
     }
@@ -722,7 +752,14 @@ impl WebView {
         let imp = self.imp();
         imp.creating.set(false);
         log::debug!("browser {} created, frame mode {:?}", browser.identifier(), imp.mode.get());
+        let id = browser.identifier();
         *imp.browser.borrow_mut() = Some(browser);
+        if imp.hidden_from_extensions.get() {
+            crate::extension_tabs::hide_from_extensions(id);
+        }
+        if imp.active_for_extensions.take() {
+            crate::extension_tabs::set_active_tab(id);
+        }
         let Some(host) = self.host() else { return };
         if imp.close_requested.get() {
             host.close_browser(1);
