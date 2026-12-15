@@ -192,6 +192,14 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
   http:// addresses load over https:// when the site supports it; else a
   page asks before opening the site over http:// (for that site until the
   browser closes). Local names and IP addresses are left alone.
+- Protected video (Widevine): Chromium downloads the module into the
+  profile itself (it may not be shipped), about a minute after the first
+  start. On Linux it is loaded only at start-up, so a banner asks for a
+  restart when it arrives. Software Widevine only (L3): no HDCP, which
+  Chromium does not implement on desktop Linux, so services cap the
+  resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
+  which Spotify's CEF builds leave out: the cef package needs a build with
+  `proprietary_codecs=true ffmpeg_branding="Chrome"`.
 - Not handled yet: IME, drag and drop, DevTools,
   JavaScript dialogs, permission prompts, file choosers (`<input type=file>`).
 - Downloads: no pause/resume, and an interrupted download starts over.

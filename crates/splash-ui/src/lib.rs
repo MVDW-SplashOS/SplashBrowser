@@ -16,6 +16,7 @@ mod tab_groups;
 // The shared SplashOS template (same file in every app): keep it verbatim.
 #[rustfmt::skip]
 pub mod ui;
+pub mod widevine;
 mod window;
 
 pub use window::{BrowserWindow, OPEN_WINDOW, TabId, open_window, style_private_windows};

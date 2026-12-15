@@ -70,6 +70,7 @@ fn main() -> ExitCode {
 
     // Extensions load at start-up only (see splash-extensions).
     let mut config = engine_config();
+    splash_ui::widevine::init(&config.cache_dir);
     let extension_paths = splash_ui::extensions::init(&data_dir("SPLASH_EXTENSIONS_DIR", "extensions"));
     let paths: Vec<String> = extension_paths
         .iter()

@@ -24,7 +24,7 @@ use crate::history;
 use crate::omnibox;
 use crate::prefs::{self, Prefs};
 use crate::tab_groups::{self, Edit, Group, GroupId};
-use crate::{address, downloads, extensions, favicons, site_info, ui};
+use crate::{address, downloads, extensions, favicons, site_info, ui, widevine};
 
 /// App actions the windows use (registered by the app, which owns windows):
 /// `app.open-window` with `(private, uri)`.
@@ -435,6 +435,18 @@ impl Inner {
             #[weak]
             banner,
             move || banner.set_revealed(true)
+        ));
+        let widevine = adw::Banner::builder()
+            .title("Protected video is ready to play after a restart")
+            .button_label("Restart")
+            .action_name(extensions::RESTART_ACTION)
+            .revealed(widevine::restart_needed())
+            .build();
+        self.toolbar.add_top_bar(&widevine);
+        widevine::connect_changed(glib::clone!(
+            #[weak]
+            widevine,
+            move || widevine.set_revealed(true)
         ));
         // every window follows the shared list
         let this = Rc::downgrade(self);
