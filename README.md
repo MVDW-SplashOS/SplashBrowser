@@ -198,8 +198,10 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
   restart when it arrives. Software Widevine only (L3): no HDCP, which
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
-  which Spotify's CEF builds leave out: the cef package needs a build with
-  `proprietary_codecs=true ffmpeg_branding="Chrome"`.
+  which Spotify's CEF builds leave out: SplashOS's cef package is our own
+  build with them (release `cef-158.0.7`, arguments in its notes). The
+  development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
+  ours over it to test protected video.
 - Not handled yet: IME, drag and drop, DevTools,
   JavaScript dialogs, permission prompts, file choosers (`<input type=file>`).
 - Downloads: no pause/resume, and an interrupted download starts over.
