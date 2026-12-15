@@ -181,8 +181,12 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 - dmabuf frames from CEF are unverified (the development VM has no GPU), so
   CPU frames are used there. Test on real hardware.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
-- Extensions: CEF pages are not Chrome tabs, so `chrome.tabs`,
-  `chrome.scripting` on a tab and `action.onClicked` don't reach them; buttons
+- Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
+  With the SplashOS CEF build (`engine/patches/splash`) they do have tab ids:
+  `tabs.onUpdated`/`onRemoved` fire for them, `sender.tab` is set and
+  `scripting.executeScript` by tab id works (Passbolt injects on its server
+  page). Still missing: `tabs.query` for the active tab, tab windows, and
+  `action.onClicked`; buttons
   without a popup say so (the Google Picture-in-Picture one is mapped to the
   built-in feature). Popups see themselves as the current tab, so popups that act on
   the page ("not a website" in uBlock Origin Lite) don't know it. Extension

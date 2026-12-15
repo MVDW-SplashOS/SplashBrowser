@@ -1,0 +1,95 @@
+--- a/libcef/browser/alloy/alloy_tab_interface.h
++++ b/libcef/browser/alloy/alloy_tab_interface.h
+@@ -5,7 +5,11 @@
+ #ifndef CEF_LIBCEF_BROWSER_ALLOY_ALLOY_TAB_INTERFACE_H_
+ #define CEF_LIBCEF_BROWSER_ALLOY_ALLOY_TAB_INTERFACE_H_
+ 
++#include <set>
++#include <string>
++
+ #include "base/callback_list.h"
++#include "url/gurl.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents_observer.h"
+@@ -85,7 +89,18 @@
+   ui::UnownedUserDataHost& GetUnownedUserDataHost() override;
+   const ui::UnownedUserDataHost& GetUnownedUserDataHost() const override;
+ 
++  // content::WebContentsObserver (SplashBrowser: tabs.onUpdated for
++  // extensions, as TabsEventRouter::TabEntry does for strip tabs):
++  void NavigationEntryCommitted(
++      const content::LoadCommittedDetails& load_details) override;
++  void DidStopLoading() override;
++  void TitleWasSet(content::NavigationEntry* entry) override;
++
+  private:
++  void TabUpdated(std::set<std::string> changed_property_names);
++  GURL tab_url_;
++  bool complete_waiting_on_load_ = false;
++
+   // Tracks modal UI independently of the dialog's native presentation. The
+   // scope may outlive the WebContents that owns this adapter.
+   class ScopedTabModalUIImpl : public tabs::ScopedTabModalUI {
+--- a/libcef/browser/alloy/alloy_tab_interface.cc
++++ b/libcef/browser/alloy/alloy_tab_interface.cc
+@@ -13,6 +13,12 @@
+ #include "components/sessions/content/session_tab_helper.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
++#include "extensions/buildflags/buildflags.h"
++
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++#include "chrome/browser/extensions/api/tabs/tabs_constants.h"
++#include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
++#endif
+ 
+ AlloyTabInterface::AlloyTabInterface(content::WebContents* contents)
+     : content::WebContentsObserver(contents),
+@@ -35,7 +41,46 @@
+ 
+ AlloyTabInterface::~AlloyTabInterface() = default;
+ 
++void AlloyTabInterface::NavigationEntryCommitted(
++    const content::LoadCommittedDetails& load_details) {
++  // 'loading' now, 'complete' on the first stop after it.
++  complete_waiting_on_load_ = true;
++  std::set<std::string> changed{extensions::tabs_constants::kStatusKey};
++  if (web_contents()->GetURL() != tab_url_) {
++    tab_url_ = web_contents()->GetURL();
++    changed.insert(extensions::tabs_constants::kUrlKey);
++  }
++  TabUpdated(std::move(changed));
++}
++
++void AlloyTabInterface::DidStopLoading() {
++  if (!complete_waiting_on_load_) {
++    return;
++  }
++  complete_waiting_on_load_ = false;
++  std::set<std::string> changed{extensions::tabs_constants::kStatusKey};
++  if (web_contents()->GetURL() != tab_url_) {
++    tab_url_ = web_contents()->GetURL();
++    changed.insert(extensions::tabs_constants::kUrlKey);
++  }
++  TabUpdated(std::move(changed));
++}
++
++void AlloyTabInterface::TitleWasSet(content::NavigationEntry* entry) {
++  TabUpdated({extensions::tabs_constants::kTitleKey});
++}
++
++void AlloyTabInterface::TabUpdated(std::set<std::string> changed) {
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  extensions::DispatchTabUpdatedEventForContents(web_contents(),
++                                                 std::move(changed));
++#endif
++}
++
+ void AlloyTabInterface::WebContentsDestroyed() {
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  extensions::DispatchTabRemovedEventForContents(*web_contents());
++#endif
+   will_detach_callbacks_.Notify(this, DetachReason::kDelete);
+   weak_ptr_factory_.InvalidateWeakPtrs();
+   tab_features_.reset();

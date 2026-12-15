@@ -23,6 +23,20 @@ pin), after the checks below pass.
 
 The strict sets go first so the fuzzy one adapts to them (spikes/farbling).
 
+## The shipped build (today)
+
+`build-cef.sh <work dir>` builds what SplashOS's cef package ships: stock CEF
+(the version in `versions.toml`), minimal distribution, with proprietary
+codecs (H.264, AAC) and the patches in `patches/splash/`, but not yet the
+ungoogled/Brave stack below. The archive is published as the SplashBrowser
+release `cef-<version>`. The release 158.0.7 archive was built with the same
+arguments and patches in a working tree (download, hooks and the patches run
+by hand there), not by one run of the script.
+
+| patch | why |
+|---|---|
+| `extensions-tab-events-{chromium,cef}.patch` | `tabs.onUpdated`/`tabs.onRemoved` for windowless (Alloy) pages, which are in no tab strip: extensions that inject on page load (Passbolt) now see them |
+
 ## Tools
 
 | tool | what it does |
@@ -36,6 +50,6 @@ Results and reasoning: `spikes/patch-stack`, `spikes/farbling`.
 
 ## Not done yet
 
-- the build script itself (fetch → patch → `gn gen` → build CEF distribution)
+- the full stack in the build script (ungoogled, Brave; `build-cef.sh` builds stock CEF)
 - the farbling policy glue (session key + per-site token, spikes/farbling)
 - the bump workflow (runs the tools above, opens the PR)
