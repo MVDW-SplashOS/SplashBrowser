@@ -155,13 +155,25 @@ wrap_app! {
             switch("no-startup-window", None);
             switch("noerrdialogs", None);
             switch("use-mock-keychain", None);
+            // Chromium's HTTPS-Upgrades try http:// addresses over https://
+            // first and, when that fails, need an interstitial page to fall
+            // back, which CEF doesn't have: the page ends as
+            // ERR_BLOCKED_BY_CLIENT. Addresses load as typed; the padlock
+            // says when a page is not secure.
+            let mut disabled = vec![
+                "HttpsUpgrades".to_string(),
+                "HttpsFirstBalancedModeAutoEnable".to_string(),
+                "HttpsFirstModeV2ForTypicallySecureUsers".to_string(),
+            ];
             for s in &shared.switches {
                 let s = s.trim_start_matches('-');
                 match s.split_once('=') {
+                    Some(("disable-features", value)) => disabled.extend(value.split(',').map(String::from)),
                     Some((name, value)) => switch(name, Some(value)),
                     None => switch(s, None),
                 }
             }
+            switch("disable-features", Some(&disabled.join(",")));
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
