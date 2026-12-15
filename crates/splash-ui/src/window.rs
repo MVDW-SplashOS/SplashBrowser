@@ -2,7 +2,7 @@
 //!
 //!   AdwApplicationWindow
 //!     AdwToolbarView
-//!       GtkWindowHandle  AdwTabBar (tabs, [new tab])  [window buttons]
+//!       GtkWindowHandle  AdwTabBar (tabs) [new tab] (space)  [window buttons]
 //!       GtkBox        [back] [forward] [reload]  (address)  [menu]
 //!       AdwTabView    one splash_engine::WebView per page
 //!
@@ -152,8 +152,6 @@ impl BrowserWindow {
             .start_action_widget(&chips)
             .autohide(false)
             .expand_tabs(false)
-            .hexpand(true)
-            .end_action_widget(&new_tab)
             .build();
         // The title bar is the tab strip, from the left edge to the window
         // buttons (an AdwHeaderBar would center it as a title).
@@ -167,7 +165,14 @@ impl BrowserWindow {
                 .build();
             strip.append(&label);
         }
+        // The new-tab button follows the last tab (the tab bar takes only
+        // the room its tabs need, and scrolls when they don't fit); the rest
+        // of the strip is free space to drag the window by.
+        fit_tabs(&tab_bar);
         strip.append(&tab_bar);
+        new_tab.set_valign(gtk::Align::Center);
+        strip.append(&new_tab);
+        strip.append(&gtk::Box::builder().hexpand(true).build());
         let end_controls = gtk::WindowControls::new(gtk::PackType::End);
         end_controls.set_margin_end(6);
         strip.append(&end_controls);
@@ -252,11 +257,32 @@ impl BrowserWindow {
 
 /// Private windows look different (a purple title bar and a label), so the
 /// user always knows which kind they are in. Call once.
+/// Makes the tab bar as wide as its tabs (up to the room there is, then it
+/// scrolls), so what follows it sits right after the last tab. AdwTabBar's
+/// scrolled windows expand and report no width of their own; nothing
+/// public sets that, so it is set on them directly (left alone if
+/// libadwaita builds the bar differently).
+fn fit_tabs(tab_bar: &adw::TabBar) {
+    fn walk(w: &gtk::Widget) {
+        if let Some(scrolled) = w.downcast_ref::<gtk::ScrolledWindow>() {
+            scrolled.set_propagate_natural_width(true);
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            walk(&c);
+            child = c.next_sibling();
+        }
+    }
+    walk(tab_bar.upcast_ref());
+    tab_bar.set_hexpand(false);
+}
+
 pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
          .private-label { font-weight: bold; padding: 0 10px; }
-         entry.not-secure > image:first-child { color: @error_color; }",
+         entry.not-secure > image:first-child { color: @error_color; }
+         tabbar tab { min-width: 200px; }",
     );
     tab_groups::style();
 }
