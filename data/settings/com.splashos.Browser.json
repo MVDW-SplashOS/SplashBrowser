@@ -67,6 +67,13 @@
       "title": "Privacy",
       "settings": [
         {
+          "key": "https-first",
+          "type": "switch",
+          "title": "Always Use Secure Connections",
+          "subtitle": "Open http:// addresses over https:// when the site supports it, and ask first when it doesn’t",
+          "default": true
+        },
+        {
           "key": "block-ads",
           "type": "switch",
           "title": "Block Ads and Trackers",

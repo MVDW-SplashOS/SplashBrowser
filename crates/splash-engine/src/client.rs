@@ -289,6 +289,14 @@ wrap_load_handler! {
             }
         }
 
+        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _status: ::std::os::raw::c_int) {
+            if let (Some(view), Some(frame)) = (self.view.upgrade(), frame)
+                && frame.is_main() == 1
+            {
+                view.set_https_upgrade(None);
+            }
+        }
+
         fn on_load_start(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _transition: TransitionType) {
             if let (Some(view), Some(frame)) = (self.view.upgrade(), frame)
                 && frame.is_main() == 1
@@ -313,6 +321,18 @@ wrap_load_handler! {
             if let (Some(view), Some(frame)) = (self.view.upgrade(), frame)
                 && frame.is_main() == 1
             {
+                // the https:// version of an http:// address failed
+                if let Some(http) = view.https_upgrade() {
+                    let name = error_text.map(|t| t.to_string()).unwrap_or_default();
+                    // a site that doesn't exist, or no network: say that
+                    if code == -105 || code == -137 || code == -106 {
+                        view.set_https_upgrade(None);
+                        view.set_load_error(code, &http, &name);
+                    } else {
+                        view.https_upgrade_failed(&http, &name);
+                    }
+                    return;
+                }
                 let text = error_text.map(|t| t.to_string()).unwrap_or_default();
                 view.set_load_error(code, &failed_url.map(|u| u.to_string()).unwrap_or_default(), &text);
             }
@@ -453,14 +473,42 @@ wrap_request_handler! {
         fn on_before_browse(
             &self,
             _browser: Option<&mut Browser>,
-            _frame: Option<&mut Frame>,
+            frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _user_gesture: ::std::os::raw::c_int,
-            _is_redirect: ::std::os::raw::c_int,
+            is_redirect: ::std::os::raw::c_int,
         ) -> ::std::os::raw::c_int {
-            // magnet: links go to the app that handles them, not to a page
             let Some(request) = request else { return 0 };
-            crate::downloads::hand_over(&CefString::from(&request.url()).to_string()) as _
+            let url = CefString::from(&request.url()).to_string();
+            // magnet: links go to the app that handles them, not to a page
+            if crate::downloads::hand_over(&url) {
+                return 1;
+            }
+            let (Some(view), Some(frame)) = (self.view.upgrade(), frame) else { return 0 };
+            if frame.is_main() != 1 {
+                return 0;
+            }
+            // HTTPS-First (https_first.rs)
+            if is_redirect != 0 {
+                // the https:// version sends us back to http://: no secure site
+                if view.https_upgrade().is_some() && url.starts_with("http://") {
+                    view.https_upgrade_failed(&url, "the secure site redirects to http://");
+                    return 1;
+                }
+                return 0;
+            }
+            let method = CefString::from(&request.method()).to_string();
+            if !method.eq_ignore_ascii_case("GET") {
+                return 0;
+            }
+            match crate::https_first::upgrade(&url, view.is_private()) {
+                Some(https) => {
+                    view.set_https_upgrade(Some(url));
+                    frame.load_url(Some(&https.as_str().into()));
+                    1
+                }
+                None => 0,
+            }
         }
     }
 }

@@ -21,6 +21,15 @@ fn explain(code: i32, host: &str) -> Explained {
     let host = if host.is_empty() { "The site".to_string() } else { host.to_string() };
     let e = |icon, title, body: String, search| Explained { icon, title, body, search };
     match code {
+        splash_engine::HTTPS_UNAVAILABLE => e(
+            "channel-insecure-symbolic",
+            "Secure Connection Not Available",
+            format!(
+                "{host} does not support a secure connection (HTTPS). If you continue, others on the network \
+                 can see and change what you send and receive on this site."
+            ),
+            false,
+        ),
         -106 => {
             e("network-offline-symbolic", "You’re Offline", "Connect to the internet, then try again.".into(), false)
         }
@@ -126,14 +135,39 @@ pub fn wrap(view: &WebView, search: Rc<dyn Fn(&str)>) -> gtk::Overlay {
         status.set_description(Some(&glib::markup_escape_text(&e.body)));
 
         let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
-        let again = gtk::Button::builder().label("Try Again").css_classes(["pill", "suggested-action"]).build();
-        let (v, u) = (view.downgrade(), uri.clone());
-        again.connect_clicked(move |_| {
-            if let Some(v) = v.upgrade() {
-                v.load_uri(&u);
-            }
-        });
-        buttons.append(&again);
+        if code == splash_engine::HTTPS_UNAVAILABLE {
+            // back where you came from is the safe choice
+            let label = if view.can_go_back() { "Go Back" } else { "Close Page" };
+            let back = gtk::Button::builder().label(label).css_classes(["pill", "suggested-action"]).build();
+            let v = view.downgrade();
+            back.connect_clicked(move |_| {
+                if let Some(v) = v.upgrade() {
+                    if v.can_go_back() {
+                        v.go_back();
+                    } else {
+                        v.load_uri("about:blank");
+                    }
+                }
+            });
+            buttons.append(&back);
+            let go = gtk::Button::builder().label("Continue to HTTP Site").css_classes(["pill"]).build();
+            let v = view.downgrade();
+            go.connect_clicked(move |_| {
+                if let Some(v) = v.upgrade() {
+                    v.continue_over_http();
+                }
+            });
+            buttons.append(&go);
+        } else {
+            let again = gtk::Button::builder().label("Try Again").css_classes(["pill", "suggested-action"]).build();
+            let (v, u) = (view.downgrade(), uri.clone());
+            again.connect_clicked(move |_| {
+                if let Some(v) = v.upgrade() {
+                    v.load_uri(&u);
+                }
+            });
+            buttons.append(&again);
+        }
         if e.search && !host.is_empty() {
             let find = gtk::Button::builder().label("Search the Web").css_classes(["pill"]).build();
             let (search, words) = (search.clone(), host.trim_start_matches("www.").to_string());
@@ -211,6 +245,10 @@ mod tests {
         assert_eq!(super::explain(-202, "a.example").title, "Connection Not Secure");
         assert_eq!(super::explain(-118, "a.example").title, "Connection Timed Out");
         assert_eq!(super::explain(-999, "a.example").title, "Page Unavailable");
+        assert_eq!(
+            super::explain(splash_engine::HTTPS_UNAVAILABLE, "a.example").title,
+            "Secure Connection Not Available"
+        );
         assert!(super::certificate_problem(-200, "a.example").contains("a.example"));
     }
 }

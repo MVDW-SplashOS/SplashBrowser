@@ -24,6 +24,7 @@ mod client;
 mod downloads;
 mod egl;
 mod frames;
+mod https_first;
 mod keys;
 mod media;
 mod menu;
@@ -42,6 +43,7 @@ pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
     set_download_observer, set_scheme_handler,
 };
+pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use runtime::{Config, Runtime, run_subprocess};
 pub use security::{Certificate, Security};

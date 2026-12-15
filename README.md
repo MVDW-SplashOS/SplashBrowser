@@ -188,6 +188,10 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
   the page ("not a website" in uBlock Origin Lite) don't know it. Extension
   APIs that open Chrome windows or dialogs (`chrome.windows`, permission
   requests) are unsupported. `chrome://extensions` does not load.
+- HTTPS-First (Settings: Always Use Secure Connections, on by default):
+  http:// addresses load over https:// when the site supports it; else a
+  page asks before opening the site over http:// (for that site until the
+  browser closes). Local names and IP addresses are left alone.
 - Not handled yet: IME, drag and drop, DevTools,
   JavaScript dialogs, permission prompts, file choosers (`<input type=file>`).
 - Downloads: no pause/resume, and an interrupted download starts over.

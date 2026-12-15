@@ -198,6 +198,11 @@ impl Prefs {
         self.get("block-ads").as_bool().unwrap_or(true)
     }
 
+    /// Try https:// first for http:// addresses.
+    pub fn https_first(&self) -> bool {
+        self.get("https-first").as_bool().unwrap_or(true)
+    }
+
     /// The user's own filter rules (uBO / Adblock Plus syntax), one a line.
     pub fn custom_filters(&self) -> String {
         self.get("custom-filters").as_str().unwrap_or_default().to_string()

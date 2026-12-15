@@ -78,6 +78,8 @@ mod imp {
         #[property(get, builder(crate::Security::None))]
         pub(super) security: Cell<crate::Security>,
         pub(super) certificate: RefCell<Option<crate::Certificate>>,
+        /// The http:// address while its https:// version loads (HTTPS-First).
+        pub(super) https_upgrade: RefCell<Option<String>>,
         #[property(get)]
         pub(super) load_error_uri: RefCell<String>,
         #[property(get)]
@@ -573,6 +575,30 @@ impl WebView {
         }
     }
 
+    pub(crate) fn https_upgrade(&self) -> Option<String> {
+        self.imp().https_upgrade.borrow().clone()
+    }
+
+    pub(crate) fn set_https_upgrade(&self, http: Option<String>) {
+        self.imp().https_upgrade.replace(http);
+    }
+
+    /// The https:// version of `http` doesn't work (`why`): the UI asks.
+    pub(crate) fn https_upgrade_failed(&self, http: &str, why: &str) {
+        self.set_https_upgrade(None);
+        self.set_load_error(crate::HTTPS_UNAVAILABLE, http, why);
+    }
+
+    /// After [`crate::HTTPS_UNAVAILABLE`]: open the site over http://, and
+    /// its other pages too, until the browser closes.
+    pub fn continue_over_http(&self) {
+        let uri = self.load_error_uri();
+        if self.load_error() == crate::HTTPS_UNAVAILABLE {
+            crate::https_first::allow(&uri, self.is_private());
+            self.load_uri(&uri);
+        }
+    }
+
     /// After a certificate error: load the page anyway, and accept this
     /// error from this site until the browser closes.
     pub fn continue_despite_certificate_error(&self) {
@@ -596,6 +622,8 @@ impl WebView {
         if code != 0 && !uri.is_empty() {
             // the address that failed, not Chromium's error page
             self.set_uri(uri);
+            let title = self.title();
+            self.set_title(&title);
         }
         self.notify("load-error");
         self.update_security();
@@ -778,6 +806,9 @@ impl WebView {
     }
 
     pub(crate) fn set_title(&self, title: &str) {
+        // not Chromium's error page title ("Privacy error"): the site's name
+        let host = (self.imp().load_error.get() != 0).then(|| host_of(&self.load_error_uri())).flatten();
+        let title = host.as_deref().unwrap_or(title);
         if *self.imp().title.borrow() != title {
             self.imp().title.replace(title.to_owned());
             self.notify_title();

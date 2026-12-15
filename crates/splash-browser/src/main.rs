@@ -102,7 +102,9 @@ fn main() -> ExitCode {
         update_lists();
     }
     splash_engine::set_content_blocking(prefs.block_ads());
+    splash_engine::set_https_first(prefs.https_first());
     prefs.connect_changed(|prefs| {
+        splash_engine::set_https_first(prefs.https_first());
         log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });
         splash_engine::set_content_blocking(prefs.block_ads());
         if set_custom_filters(prefs.custom_filters()) {
