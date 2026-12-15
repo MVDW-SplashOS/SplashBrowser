@@ -35,7 +35,8 @@ const RESOURCES_AGE: Duration = Duration::from_secs(24 * 3600);
 /// Whether `dir`'s resources.json is missing or older than a day.
 pub fn resources_due(dir: &Path, now: SystemTime) -> bool {
     let Ok(when) = std::fs::metadata(dir.join("resources.json")).and_then(|m| m.modified()) else { return true };
-    now.duration_since(when).map_or(true, |age| age > RESOURCES_AGE)
+    // (a file from the future, a clock that went back, is fresh)
+    now.duration_since(when).is_ok_and(|age| age > RESOURCES_AGE)
 }
 
 /// Fetches resources.json into `dir` (replaced whole) when it looks right:
@@ -89,7 +90,7 @@ pub fn due_lists(dir: &Path, now: SystemTime) -> Vec<(&'static str, &'static str
             let Ok(when) = std::fs::metadata(&path).and_then(|m| m.modified()) else { return true };
             let head: String = std::fs::read_to_string(&path).unwrap_or_default().chars().take(4000).collect();
             // a time in the future (a clock that was wrong) counts as old
-            now.duration_since(when).map_or(true, |age| age > expires(&head))
+            now.duration_since(when).is_ok_and(|age| age > expires(&head))
         })
         .collect()
 }
