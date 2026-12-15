@@ -67,6 +67,8 @@ pub(crate) struct Inner {
     /// An extension's popup window (no tab strip).
     popup: Cell<bool>,
     tab_view: adw::TabView,
+    /// An extension's side panel, right of the page.
+    side_panel: crate::side_panel::SidePanel,
     toolbar: adw::ToolbarView,
     layer: gtk::Overlay,
     entry: gtk::Entry,
@@ -195,7 +197,16 @@ impl BrowserWindow {
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&nav);
-        toolbar.set_content(Some(&tab_view));
+        let side_panel = crate::side_panel::SidePanel::new();
+        let content = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&tab_view)
+            .end_child(&side_panel.root)
+            .resize_start_child(true)
+            .resize_end_child(false)
+            .shrink_end_child(false)
+            .build();
+        toolbar.set_content(Some(&content));
         // floats over everything: the address bar's suggestions
         let layer = gtk::Overlay::builder().child(&toolbar).build();
 
@@ -219,6 +230,7 @@ impl BrowserWindow {
             popup_title: popup_title.clone(),
             popup: Cell::new(false),
             tab_view,
+            side_panel,
             toolbar: toolbar.clone(),
             layer,
             nav: nav.clone(),
@@ -548,6 +560,14 @@ impl Inner {
         self.entry.connect_activate(move |entry| {
             let Some(this) = this.upgrade() else { return };
             let Some(uri) = address::to_uri(&entry.text(), &this.prefs.search_template()) else { return };
+            // Chrome's extensions page is the Extensions dialog here
+            if is_extensions_page(&uri) {
+                entry.set_text(&this.current().map(|v| v.uri().to_string()).unwrap_or_default());
+                if !this.private {
+                    this.show_extensions();
+                }
+                return;
+            }
             match this.current() {
                 Some(view) => {
                     view.load_uri(&uri);
@@ -619,6 +639,21 @@ impl Inner {
             }
         });
 
+        // the side panel follows the tab in front (a panel per tab, or one
+        // opened for a single tab)
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_selected_page_notify(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.side_panel.refresh(this.current().as_ref());
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.side_panel.close_button.connect_clicked(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.side_panel.close();
+            }
+        });
+
         // the tab in front in the window last used is the extensions' active tab
         let this = Rc::downgrade(self);
         self.window.connect_is_active_notify(move |w| {
@@ -628,6 +663,9 @@ impl Inner {
             }
             this.report_to_extensions();
             crate::extensions::refresh_actions(None);
+            if w.is_active() && !this.private {
+                crate::extensions::sync_shortcuts(w.upcast_ref());
+            }
         });
         // what extensions see of the window (chrome.windows, tab order)
         let this = Rc::downgrade(self);
@@ -860,7 +898,7 @@ impl Inner {
         id
     }
 
-    fn show_extensions(self: &Rc<Self>) {
+    pub(crate) fn show_extensions(self: &Rc<Self>) {
         let this = Rc::downgrade(self);
         let open_tab: Rc<dyn Fn(&str)> = Rc::new(move |url| {
             if let Some(this) = this.upgrade() {
@@ -986,6 +1024,9 @@ impl Inner {
 
     /// Loads `url` in the current tab (a new one when there is none).
     fn open_here(self: &Rc<Self>, url: &str) {
+        if is_extensions_page(url) && !self.private {
+            return self.show_extensions();
+        }
         match self.current() {
             Some(view) => {
                 view.load_uri(url);
@@ -1597,6 +1638,39 @@ impl Inner {
     }
 
     /// An extension's popup window: the page alone, no tab strip.
+    /// Opens `extension`'s side panel (for the tab `only_tab` alone if
+    /// given).
+    pub(crate) fn open_side_panel(&self, extension: &str, only_tab: Option<i32>) {
+        let name = crate::extensions::loaded()
+            .into_iter()
+            .find(|e| e.id == extension)
+            .map(|e| e.manifest.name)
+            .unwrap_or_default();
+        self.side_panel.open(extension, &name, only_tab, self.current().as_ref());
+    }
+
+    pub(crate) fn close_side_panel(&self, extension: &str) {
+        if self.side_panel.extension().as_deref() == Some(extension) {
+            self.side_panel.close();
+        }
+    }
+
+    /// Clicking the action of an extension whose panel opens that way.
+    pub(crate) fn toggle_side_panel(&self, extension: &str) {
+        if self.side_panel.extension().as_deref() == Some(extension) && self.side_panel.root.is_visible() {
+            self.side_panel.close();
+        } else {
+            self.open_side_panel(extension, None);
+        }
+    }
+
+    /// The extension changed its panel options.
+    pub(crate) fn refresh_side_panel(&self, extension: &str) {
+        if self.side_panel.extension().as_deref() == Some(extension) {
+            self.side_panel.refresh(self.current().as_ref());
+        }
+    }
+
     pub(crate) fn set_popup_mode(&self) {
         self.popup.set(true);
         self.tab_bar.set_visible(false);
@@ -1669,6 +1743,11 @@ impl Inner {
 
 /// A Picture-in-Picture window's size for a `width`×`height` video: about
 /// a quarter of a 1080p screen's width, as in other browsers.
+/// chrome://extensions and its subpages.
+pub(crate) fn is_extensions_page(url: &str) -> bool {
+    url == "chrome://extensions" || url.starts_with("chrome://extensions/") || url.starts_with("chrome://extensions?")
+}
+
 fn pip_size(width: i32, height: i32) -> (i32, i32) {
     let (width, height) = (width.max(1) as f64, height.max(1) as f64);
     let w = 480.0_f64;

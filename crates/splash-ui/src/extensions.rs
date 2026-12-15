@@ -423,6 +423,8 @@ fn action_handler(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc<dyn Fn(&gtk::
             {
                 match state.popup.as_deref() {
                     Some(url) => show_popup(w, url),
+                    // sidePanel.setPanelBehavior({openPanelOnActionClick})
+                    None if toggle_side_panel(w, &id, &view) => {}
                     None => {
                         view.run_extension_action(&id);
                     }
@@ -854,6 +856,14 @@ fn extension_menu(
         let url = e.url(options);
         add("Options", "options", Box::new(move || open_tab(&url)));
     }
+    if let Some(view) = current_tab(button)
+        && crate::side_panel::state(&e.id, &view).is_some_and(|s| s.url.is_some())
+        && let Some(window) = button.root().and_downcast::<gtk::Window>()
+        && let Some(w) = crate::extension_host::window_of(&window)
+    {
+        let id = e.id.clone();
+        add("Open Side Panel", "side-panel", Box::new(move || w.open_side_panel(&id, None)));
+    }
     let id = e.id.clone();
     add(
         "Unpin",
@@ -925,4 +935,132 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     view.load_uri(url);
     popover.popup();
     view.grab_focus();
+}
+
+/// Turns a Chromium shortcut ("Ctrl+Shift+Y", "Alt+Comma") into a GTK
+/// trigger.
+fn gtk_trigger(shortcut: &str) -> Option<gtk::ShortcutTrigger> {
+    let mut accel = String::new();
+    let mut key = None;
+    for part in shortcut.split('+') {
+        match part {
+            "Ctrl" | "MacCtrl" => accel.push_str("<Control>"),
+            "Alt" => accel.push_str("<Alt>"),
+            "Shift" => accel.push_str("<Shift>"),
+            "Command" | "Search" => accel.push_str("<Super>"),
+            k => {
+                key = Some(match k {
+                    "Comma" => "comma".to_owned(),
+                    "Period" => "period".to_owned(),
+                    "Space" => "space".to_owned(),
+                    "Tab" => "Tab".to_owned(),
+                    "Insert" | "Ins" => "Insert".to_owned(),
+                    "Delete" | "Del" => "Delete".to_owned(),
+                    "PageUp" => "Page_Up".to_owned(),
+                    "PageDown" => "Page_Down".to_owned(),
+                    "MediaNextTrack" => "AudioNext".to_owned(),
+                    "MediaPrevTrack" => "AudioPrev".to_owned(),
+                    "MediaPlayPause" => "AudioPlay".to_owned(),
+                    "MediaStop" => "AudioStop".to_owned(),
+                    // letters, digits, Home, End, Up, Down, Left, Right
+                    k if k.len() == 1 => k.to_lowercase(),
+                    k => k.to_owned(),
+                })
+            }
+        }
+    }
+    gtk::ShortcutTrigger::parse_string(&format!("{accel}{}", key?))
+}
+
+const SHORTCUTS: &str = "extension-shortcuts";
+
+/// Gives `window` the keyboard shortcuts of the extensions' "commands"
+/// (as they are now: the user can change them in CEF's prefs, extensions
+/// can come and go). Needs SplashOS's CEF.
+pub fn sync_shortcuts(window: &gtk::Window) {
+    let Some(view) = current_tab(window.upcast_ref()) else { return };
+    let Some(browser) = view.browser_id() else { return };
+    let Some(answer) = splash_engine::query_host(&serde_json::json!({"type": "commands", "browser": browser})) else {
+        return;
+    };
+    let controllers = window.observe_controllers();
+    for i in (0..controllers.n_items()).rev() {
+        if let Some(c) = controllers.item(i).and_downcast::<gtk::EventController>()
+            && c.name().as_deref() == Some(SHORTCUTS)
+        {
+            window.remove_controller(&c);
+        }
+    }
+    let controller = gtk::ShortcutController::new();
+    controller.set_name(Some(SHORTCUTS));
+    controller.set_propagation_phase(gtk::PropagationPhase::Capture);
+    controller.set_scope(gtk::ShortcutScope::Local);
+    for command in answer.get("commands").and_then(|v| v.as_array()).into_iter().flatten() {
+        let text = |k: &str| command.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let Some(trigger) = gtk_trigger(&text("shortcut")) else { continue };
+        let (extension, name) = (text("extension"), text("name"));
+        let callback = gtk::CallbackAction::new(move |widget, _| {
+            let Some(window) = widget.downcast_ref::<gtk::Window>() else { return glib::Propagation::Proceed };
+            run_command(window, &extension, &name);
+            glib::Propagation::Stop
+        });
+        controller.add_shortcut(gtk::Shortcut::new(Some(trigger), Some(callback)));
+    }
+    window.add_controller(controller);
+}
+
+/// An extension's shortcut was pressed in `window`.
+fn run_command(window: &gtk::Window, extension: &str, name: &str) {
+    let Some(view) = current_tab(window.upcast_ref()) else { return };
+    if name.starts_with("_execute_") {
+        // like clicking its button
+        let popup = action_state(extension, &view).and_then(|s| s.popup).is_some();
+        if popup && open_popup(window, extension).is_ok() {
+            return;
+        }
+        if !toggle_side_panel(window.upcast_ref(), extension, &view) {
+            view.run_extension_action(extension);
+        }
+        return;
+    }
+    let Some(browser) = view.browser_id() else { return };
+    splash_engine::post_host_message(
+        &serde_json::json!({"type": "command", "extension": extension, "name": name, "browser": browser}),
+    );
+}
+
+/// permissions.request(): asks the user; `done(granted)`.
+pub fn ask_permissions(parent: &gtk::Widget, name: &str, warnings: &[String], done: impl FnOnce(bool) + 'static) {
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("“{name}” wants more permissions"))
+        .body(format!(
+            "It asks to:\n\n{}",
+            warnings.iter().map(|w| format!("• {}", w.trim_start())).collect::<Vec<_>>().join("\n")
+        ))
+        .build();
+    dialog.add_responses(&[("deny", "Deny"), ("allow", "Allow")]);
+    dialog.set_response_appearance("allow", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("deny"));
+    dialog.set_close_response("deny");
+    let done = std::cell::Cell::new(Some(done));
+    dialog.connect_response(None, move |_, response| {
+        if let Some(done) = done.take() {
+            done(response == "allow");
+        }
+    });
+    dialog.present(Some(parent));
+}
+
+/// Opens or closes `extension`'s side panel if its action is set to do
+/// that; false if it isn't.
+fn toggle_side_panel(widget: &gtk::Widget, extension: &str, view: &WebView) -> bool {
+    let Some(state) = crate::side_panel::state(extension, view) else { return false };
+    if !state.open_on_action_click || state.url.is_none() {
+        return false;
+    }
+    let Some(w) = widget.root().and_downcast::<gtk::Window>().and_then(|w| crate::extension_host::window_of(&w)) else {
+        return false;
+    };
+    w.toggle_side_panel(extension);
+    true
 }

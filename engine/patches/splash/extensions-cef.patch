@@ -370,7 +370,7 @@
  }  // namespace cef
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.h
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,76 @@
 +// SplashBrowser: its windows and tabs for extensions.
 +//
 +// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
@@ -428,6 +428,8 @@
 +// in a tab, else the window focused last.
 +const Window* CurrentWindowFor(content::WebContents* sender);
 +content::WebContents* ContentsOfBrowser(int browser_id);
++// The window holding the tab extensions know as `tab_id`.
++const Window* WindowOfTabId(int tab_id, int* browser_id);
 +int BrowserIdOf(const content::WebContents* contents);
 +
 +// The windows.Window object, scrubbed for `extension`.
@@ -447,7 +449,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,484 @@
+@@ -0,0 +1,783 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -465,10 +467,25 @@
 +#include "base/memory/ref_counted_memory.h"
 +#include "base/no_destructor.h"
 +#include "base/strings/stringprintf.h"
++#include "base/strings/utf_string_conversions.h"
 +#include "cef/include/internal/cef_export.h"
 +#include "cef/libcef/browser/browser_host_base.h"
 +#include "cef/libcef/browser/thread_util.h"
 +#include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
++#include "chrome/browser/extensions/api/side_panel/side_panel_service.h"
++#include "chrome/browser/extensions/commands/command_service.h"
++#include "chrome/common/extensions/api/side_panel.h"
++#include "chrome/browser/extensions/context_menu_helpers.h"
++#include "chrome/browser/extensions/context_menu_matcher.h"
++#include "content/public/browser/context_menu_params.h"
++#include "extensions/common/command.h"
++#include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
++#include "content/public/browser/render_frame_host.h"
++#include "extensions/browser/permissions/active_tab_permission_granter.h"
++#include "extensions/common/api/extension_action/action_info.h"
++#include "ui/base/accelerators/command.h"
++#include "ui/base/models/menu_model.h"
++#include "ui/menus/simple_menu_model.h"
 +#include "chrome/browser/extensions/extension_tab_util.h"
 +#include "chrome/browser/profiles/profile.h"
 +#include "chrome/common/extensions/api/windows.h"
@@ -723,7 +740,278 @@
 +  return result;
 +}
 +
++// ---- extension items in the page's context menu ----
++
++// The extension items of the context menu last asked for: kept until the
++// next one, as a click comes after the question.
++class ExtensionMenu : public ui::SimpleMenuModel::Delegate {
++ public:
++  ExtensionMenu(content::WebContents* contents,
++                const content::ContextMenuParams& params)
++      : contents_(contents), params_(params), model_(this) {
++    matcher_ = std::make_unique<extensions::ContextMenuMatcher>(
++        contents->GetBrowserContext(), this, &model_,
++        base::BindRepeating(
++            &extensions::context_menu_helpers::MenuItemMatchesParams,
++            params_));
++    extensions::context_menu_helpers::PopulateExtensionItems(
++        contents->GetBrowserContext(), params_, *matcher_);
++  }
++
++  base::ListValue Items() { return Serialize(&model_); }
++
++  void Run(int command_id) {
++    if (contents_ && contents_->GetPrimaryMainFrame()) {
++      matcher_->ExecuteCommand(command_id, contents_,
++                               contents_->GetPrimaryMainFrame(), params_);
++    }
++  }
++
++  bool IsFor(const content::WebContents* contents) const {
++    return contents_ == contents;
++  }
++
++  // ui::SimpleMenuModel::Delegate:
++  bool IsCommandIdChecked(int command_id) const override {
++    return matcher_->IsCommandIdChecked(command_id);
++  }
++  bool IsCommandIdEnabled(int command_id) const override {
++    return matcher_->IsCommandIdEnabled(command_id);
++  }
++  bool IsCommandIdVisible(int command_id) const override {
++    return matcher_->IsCommandIdVisible(command_id);
++  }
++  void ExecuteCommand(int command_id, int event_flags) override {
++    Run(command_id);
++  }
++
++ private:
++  static base::ListValue Serialize(ui::MenuModel* model) {
++    base::ListValue items;
++    for (size_t i = 0; i < model->GetItemCount(); ++i) {
++      if (!model->IsVisibleAt(i)) {
++        continue;
++      }
++      base::DictValue item;
++      item.Set("label", model->GetLabelAt(i));
++      item.Set("command", model->GetCommandIdAt(i));
++      item.Set("enabled", model->IsEnabledAt(i));
++      switch (model->GetTypeAt(i)) {
++        case ui::MenuModel::TYPE_CHECK:
++          item.Set("kind", "checkbox");
++          item.Set("checked", model->IsItemCheckedAt(i));
++          break;
++        case ui::MenuModel::TYPE_RADIO:
++          item.Set("kind", "radio");
++          item.Set("checked", model->IsItemCheckedAt(i));
++          break;
++        case ui::MenuModel::TYPE_SEPARATOR:
++          item.Set("kind", "separator");
++          break;
++        case ui::MenuModel::TYPE_SUBMENU:
++          item.Set("kind", "submenu");
++          if (ui::MenuModel* sub = model->GetSubmenuModelAt(i)) {
++            item.Set("items", Serialize(sub));
++          }
++          break;
++        default:
++          item.Set("kind", "normal");
++      }
++      items.Append(std::move(item));
++    }
++    return items;
++  }
++
++  raw_ptr<content::WebContents> contents_;
++  content::ContextMenuParams params_;
++  ui::SimpleMenuModel model_;
++  std::unique_ptr<extensions::ContextMenuMatcher> matcher_;
++};
++
++std::unique_ptr<ExtensionMenu>& LastMenu() {
++  static base::NoDestructor<std::unique_ptr<ExtensionMenu>> menu;
++  return *menu;
++}
++
++// {"type":"context_menu","browser","page_url","frame_url","link_url",
++//  "src_url","media":"image|video|audio|","selection","editable"}
++base::DictValue ContextMenuItems(const base::DictValue& m) {
++  base::DictValue result;
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  LastMenu().reset();
++  if (!contents) {
++    result.Set("items", base::ListValue());
++    return result;
++  }
++  auto text = [&](const char* key) {
++    const std::string* v = m.FindString(key);
++    return v ? *v : std::string();
++  };
++  content::ContextMenuParams params;
++  params.page_url = GURL(text("page_url"));
++  params.frame_url = GURL(text("frame_url"));
++  params.link_url = GURL(text("link_url"));
++  params.src_url = GURL(text("src_url"));
++  params.selection_text = base::UTF8ToUTF16(text("selection"));
++  params.is_editable = m.FindBool("editable").value_or(false);
++  const std::string media = text("media");
++  params.media_type =
++      media == "image"   ? blink::mojom::ContextMenuDataMediaType::kImage
++      : media == "video" ? blink::mojom::ContextMenuDataMediaType::kVideo
++      : media == "audio" ? blink::mojom::ContextMenuDataMediaType::kAudio
++                         : blink::mojom::ContextMenuDataMediaType::kNone;
++  LastMenu() = std::make_unique<ExtensionMenu>(contents, params);
++  result.Set("items", LastMenu()->Items());
++  return result;
++}
++
++// ---- side panels ----
++
++// {"type":"side_panel","extension","browser"}: the panel page for that tab.
++base::DictValue SidePanelState(const base::DictValue& m) {
++  base::DictValue result;
++  const std::string* extension_id = m.FindString("extension");
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  if (!extension_id || !contents) {
++    return result;
++  }
++  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
++  const extensions::Extension* extension =
++      extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(
++          *extension_id);
++  if (!extension) {
++    return result;
++  }
++  auto* service = extensions::SidePanelService::Get(profile);
++  if (!service) {
++    return result;
++  }
++  const int tab_id = sessions::SessionTabHelper::IdForTab(contents).id();
++  extensions::api::side_panel::PanelOptions options =
++      service->GetOptions(*extension, tab_id);
++  const bool enabled = options.enabled.value_or(true) && options.path &&
++                       !options.path->empty();
++  result.Set("enabled", enabled);
++  if (options.path && !options.path->empty()) {
++    result.Set("url", extension->ResolveExtensionURL(*options.path).spec());
++  }
++  result.Set("open_on_action_click",
++             service->OpenSidePanelOnIconClick(extension->id()));
++  return result;
++}
++
++// ---- keyboard shortcuts (manifest "commands") ----
++
++// {"type":"commands","browser"}: every enabled extension's shortcuts.
++base::DictValue Commands(const base::DictValue& m) {
++  base::DictValue result;
++  base::ListValue list;
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  if (contents) {
++    Profile* profile =
++        Profile::FromBrowserContext(contents->GetBrowserContext());
++    auto* service = extensions::CommandService::Get(profile);
++    for (const auto& extension :
++         extensions::ExtensionRegistry::Get(profile)->enabled_extensions()) {
++      auto add = [&](const ui::Command& command) {
++        if (command.accelerator().key_code() == ui::VKEY_UNKNOWN) {
++          return;
++        }
++        base::DictValue c;
++        c.Set("extension", extension->id());
++        c.Set("name", command.command_name());
++        c.Set("shortcut",
++              ui::Command::AcceleratorToString(command.accelerator()));
++        c.Set("description", command.description());
++        list.Append(std::move(c));
++      };
++      ui::CommandMap named;
++      if (service->GetNamedCommands(
++              extension->id(), extensions::CommandService::ACTIVE,
++              extensions::CommandService::ANY_SCOPE, &named)) {
++        for (const auto& [name, command] : named) {
++          add(command);
++        }
++      }
++      for (auto type : {extensions::ActionInfo::Type::kAction,
++                        extensions::ActionInfo::Type::kBrowser,
++                        extensions::ActionInfo::Type::kPage}) {
++        extensions::Command command;
++        bool active = false;
++        if (service->GetExtensionActionCommand(
++                extension->id(), type, extensions::CommandService::ACTIVE,
++                &command, &active) &&
++            active) {
++          add(command);
++        }
++      }
++    }
++  }
++  result.Set("commands", std::move(list));
++  return result;
++}
++
++// {"type":"command","extension","name","browser"}: the user pressed it.
++void RunCommand(const base::DictValue& m) {
++  const std::string* extension_id = m.FindString("extension");
++  const std::string* name = m.FindString("name");
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  if (!extension_id || !name || !contents) {
++    return;
++  }
++  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
++  const extensions::Extension* extension =
++      extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(
++          *extension_id);
++  if (!extension) {
++    return;
++  }
++  int tab_id = sessions::SessionTabHelper::IdForTab(contents).id();
++  if (!extensions::ActiveTabPermissionGranter::FromWebContents(contents)) {
++    extensions::ActiveTabPermissionGranter::CreateForWebContents(
++        contents, tab_id, profile);
++  }
++  extensions::ActiveTabPermissionGranter::FromWebContents(contents)
++      ->GrantIfRequested(extension);
++  auto args = base::MakeRefCounted<extensions::EventArgs>();
++  args->data.Append(*name);
++  args->data.Append(
++      extensions::ExtensionTabUtil::CreateTabObject(
++          contents,
++          extensions::ExtensionTabUtil::GetScrubTabBehavior(
++              extension, extensions::mojom::ContextType::kPrivilegedExtension,
++              contents),
++          extension)
++          .ToValue());
++  auto event = std::make_unique<extensions::Event>(
++      extensions::events::COMMANDS_ON_COMMAND, "commands.onCommand",
++      std::move(args), profile);
++  event->user_gesture = extensions::EventRouter::UserGestureState::kEnabled;
++  extensions::EventRouter::Get(profile)->DispatchEventToExtension(
++      *extension_id, std::move(event));
++}
++
 +}  // namespace
++
++const Window* WindowOfTabId(int tab_id, int* browser_id) {
++  for (const Window* window : Windows()) {
++    for (int browser : window->browsers) {
++      content::WebContents* contents = ContentsOfBrowser(browser);
++      if (contents &&
++          sessions::SessionTabHelper::IdForTab(contents).id() == tab_id) {
++        if (browser_id) {
++          *browser_id = browser;
++        }
++        return window;
++      }
++    }
++  }
++  return nullptr;
++}
 +
 +bool HasWindows() {
 +  return !Entries().empty();
@@ -889,6 +1177,12 @@
 +    splash::UpdateWindow(*m);
 +  } else if (*type == "window_closed") {
 +    splash::CloseWindow(*m);
++  } else if (*type == "context_menu_click") {
++    if (splash::LastMenu()) {
++      splash::LastMenu()->Run(m->FindInt("command").value_or(0));
++    }
++  } else if (*type == "command") {
++    splash::RunCommand(*m);
 +  } else if (*type == "reply") {
 +    auto& pending = splash::Pending();
 +    auto it = pending.find(m->FindInt("request").value_or(0));
@@ -915,8 +1209,15 @@
 +    return nullptr;
 +  }
 +  base::DictValue result;
-+  if (*m->FindString("type") == "action_state") {
++  const std::string& type = *m->FindString("type");
++  if (type == "action_state") {
 +    result = splash::ActionState(*m);
++  } else if (type == "context_menu") {
++    result = splash::ContextMenuItems(*m);
++  } else if (type == "side_panel") {
++    result = splash::SidePanelState(*m);
++  } else if (type == "commands") {
++    result = splash::Commands(*m);
 +  } else {
 +    return nullptr;
 +  }

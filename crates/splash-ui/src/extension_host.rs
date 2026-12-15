@@ -144,6 +144,38 @@ fn handle(m: Value) {
             // after CEF has finished changing it
             glib::idle_add_local_once(move || crate::extensions::refresh_actions(Some(&extension)));
         }
+        "side_panel" => {
+            let Some(w) = window(str_of(&m, "window")) else { return };
+            let extension = str_of(&m, "extension");
+            if bool_of(&m, "open").unwrap_or(false) {
+                let tab = int_of(&m, "browser").filter(|&b| b > 0).map(|b| b as i32);
+                w.open_side_panel(extension, tab);
+            } else {
+                w.close_side_panel(extension);
+            }
+        }
+        "side_panel_changed" => {
+            let extension = str_of(&m, "extension").to_owned();
+            glib::idle_add_local_once(move || {
+                for w in windows() {
+                    w.refresh_side_panel(&extension);
+                }
+            });
+        }
+        "permission_request" => {
+            let Some(w) = current_window() else { return error(&m, "No window") };
+            let warnings: Vec<String> = m
+                .get("warnings")
+                .and_then(Value::as_array)
+                .map(|l| l.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
+                .unwrap_or_default();
+            w.gtk_window().present();
+            let parent: gtk::Widget = w.gtk_window().clone().upcast();
+            let name = str_of(&m, "name").to_owned();
+            crate::extensions::ask_permissions(&parent, &name, &warnings, move |granted| {
+                reply(&m, json!({"granted": granted}));
+            });
+        }
         other => log::debug!("extension host: unknown request {other}"),
     }
 }
@@ -227,4 +259,9 @@ fn update_window(w: &Rc<Inner>, m: &Value) {
         None => {}
     }
     w.report_to_extensions();
+}
+
+/// The extension-host window that is `window` (none for private ones).
+pub(crate) fn window_of(window: &gtk::Window) -> Option<Rc<Inner>> {
+    windows().into_iter().find(|w| w.gtk_window().upcast_ref::<gtk::Window>() == window)
 }

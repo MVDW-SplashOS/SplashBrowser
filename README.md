@@ -32,6 +32,27 @@ checked for updates once a day; an update is used from the next start
 running extensions; pin one to give it a button of its own on the toolbar
 (new ones start unpinned, as in Chrome). They do not run in private windows.
 
+With SplashOS's CEF build (`engine/patches/splash`) extensions work as in
+Chrome:
+- **Windows and tabs.** SplashBrowser's windows and tabs are Chrome windows
+  and tabs to them (`chrome.windows`, tab index, `tabs.create`/`remove`/
+  `update`, `captureVisibleTab`, `runtime.openOptionsPage`).
+- **Popup windows.** `windows.create({type: "popup"})` opens a window with
+  only a title.
+- **Toolbar buttons.** A button shows the extension's badge, icon and title
+  for the tab in front and opens the popup it has now (`action.openPopup`
+  too).
+- **Context menus.** Items added with `contextMenus` appear in the page's
+  right-click menu, under the extension's name when it has several.
+- **Keyboard shortcuts.** Manifest `commands` work, `_execute_action`
+  included.
+- **Permission requests.** `permissions.request` asks in a dialog.
+- **Side panels.** `sidePanel` pages open at the right of the window: from
+  the button's right-click menu ("Open Side Panel"), with `sidePanel.open`,
+  or on a button click with `openPanelOnActionClick`. A panel opened for one
+  tab shows only with that tab.
+- **Extensions page.** `chrome://extensions` opens Menu → Extensions.
+
 History (Ctrl+H) keeps the pages visited outside private windows, with a
 search and Clear History (last hour, last day, everything). The address bar
 suggests while typing: what Enter does, matching bookmarks and history, and
@@ -182,16 +203,14 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
   CPU frames are used there. Test on real hardware.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
-  With the SplashOS CEF build (`engine/patches/splash`) extensions see them
-  as tabs all the same: `tabs.onUpdated`/`onRemoved`/`onActivated` fire,
-  `tabs.query({active: true})` gives the tab in front of the window last
-  used (popups are no tabs), `scripting.executeScript` by tab id works, and
-  buttons without a popup send `action.onClicked` with `activeTab`. With a
-  stock CEF those buttons say they cannot work (the Google
-  Picture-in-Picture one is mapped to the built-in feature). All tabs count
-  as one window's, without an index; APIs that open Chrome windows or
-  dialogs (`chrome.windows`, permission requests) are unsupported.
-  `chrome://extensions` does not load.
+  The SplashOS CEF build (`engine/patches/splash`) makes up for that (see
+  Extensions above). With a stock CEF, extensions see no windows and their
+  tabs have no index. Buttons without a popup say they cannot work (the
+  Google Picture-in-Picture one is mapped to the built-in feature), and
+  context menus, shortcuts, permission requests and side panels don't work.
+  `tabs.detectLanguage` reads the page's `lang` attribute (CEF has no
+  language detection), and `chrome://extensions/shortcuts` has no page to
+  change shortcuts.
 - HTTPS-First (Settings: Always Use Secure Connections, on by default):
   http:// addresses load over https:// when the site supports it; else a
   page asks before opening the site over http:// (for that site until the

@@ -143,6 +143,15 @@ pub fn show(view: &WebView, menu: &ContextMenu, private: bool, run: Rc<dyn Fn(Co
         model.append_section(None, &s);
     }
 
+    // the extensions' own items (contextMenus API, SplashOS's CEF)
+    if !private && let Some(items) = extension_items(view, menu) {
+        let section = gio::Menu::new();
+        add_extension_items(&section, &items, &actions);
+        if section.n_items() > 0 {
+            model.append_section(None, &section);
+        }
+    }
+
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("ctx", Some(&actions));
     popover.set_parent(view);
@@ -161,4 +170,75 @@ pub fn show(view: &WebView, menu: &ContextMenu, private: bool, run: Rc<dyn Fn(Co
         }
     ));
     popover.popup();
+}
+
+/// What CEF's extensions add to this menu: [{label, command, kind, checked,
+/// enabled, items}].
+fn extension_items(view: &WebView, menu: &ContextMenu) -> Option<Vec<serde_json::Value>> {
+    let browser = view.browser_id()?;
+    let media = match menu.media.as_ref().map(|m| &m.kind) {
+        Some(MediaKind::Image) => "image",
+        Some(MediaKind::Video) => "video",
+        Some(MediaKind::Audio) => "audio",
+        None => "",
+    };
+    let answer = splash_engine::query_host(&serde_json::json!({
+        "type": "context_menu",
+        "browser": browser,
+        "page_url": menu.page_url,
+        "frame_url": menu.frame_url,
+        "link_url": menu.link_url.clone().unwrap_or_default(),
+        "src_url": menu.media.as_ref().map(|m| m.source_url.clone()).unwrap_or_default(),
+        "media": media,
+        "selection": menu.selection,
+        "editable": menu.editable,
+    }))?;
+    answer.get("items")?.as_array().cloned()
+}
+
+fn add_extension_items(section: &gio::Menu, items: &[serde_json::Value], actions: &gio::SimpleActionGroup) {
+    // separators split a gio menu into sections
+    let mut current = gio::Menu::new();
+    let flush = |current: &gio::Menu| {
+        if current.n_items() > 0 {
+            section.append_section(None, current);
+        }
+    };
+    for item in items {
+        let text = |k: &str| item.get(k).and_then(|v| v.as_str()).unwrap_or_default().to_owned();
+        let flag = |k: &str, d: bool| item.get(k).and_then(|v| v.as_bool()).unwrap_or(d);
+        // Chrome's labels escape "&" as "&&" (mnemonics)
+        let label = text("label").replace("&&", "\u{1}").replace('&', "").replace('\u{1}', "&");
+        let command = item.get("command").and_then(|v| v.as_i64()).unwrap_or(0);
+        match text("kind").as_str() {
+            "separator" => {
+                flush(&current);
+                current = gio::Menu::new();
+            }
+            "submenu" => {
+                let sub = gio::Menu::new();
+                if let Some(children) = item.get("items").and_then(|v| v.as_array()) {
+                    add_extension_items(&sub, children, actions);
+                }
+                current.append_submenu(Some(&label), &sub);
+            }
+            kind => {
+                let name = format!("ext-{command}");
+                let action = if kind == "checkbox" || kind == "radio" {
+                    gio::SimpleAction::new_stateful(&name, None, &flag("checked", false).to_variant())
+                } else {
+                    gio::SimpleAction::new(&name, None)
+                };
+                action.set_enabled(flag("enabled", true));
+                action.connect_activate(move |_, _| {
+                    splash_engine::post_host_message(
+                        &serde_json::json!({"type": "context_menu_click", "command": command}),
+                    );
+                });
+                actions.add_action(&action);
+                current.append(Some(&label), Some(&format!("ctx.{name}")));
+            }
+        }
+    }
+    flush(&current);
 }
