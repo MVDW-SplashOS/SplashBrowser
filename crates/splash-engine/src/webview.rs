@@ -42,6 +42,8 @@ pub(crate) enum FrameMode {
 mod imp {
     use super::*;
 
+    pub(super) type ReadyCallback = Box<dyn FnOnce(&super::WebView)>;
+
     #[derive(Default, glib::Properties)]
     #[properties(wrapper_type = super::WebView)]
     pub struct WebView {
@@ -106,6 +108,8 @@ mod imp {
         pub(super) hidden_from_extensions: Cell<bool>,
         /// Became the active tab before its browser existed.
         pub(super) active_for_extensions: Cell<bool>,
+        /// Waiting for the browser to exist (`on_browser_ready`).
+        pub(super) ready_callbacks: RefCell<Vec<ReadyCallback>>,
         pub(super) closed: Cell<bool>,
 
         pub(super) size: Cell<(i32, i32)>,
@@ -465,6 +469,20 @@ impl WebView {
         }
     }
 
+    /// CEF's id of this page's browser, once it exists.
+    pub fn browser_id(&self) -> Option<i32> {
+        self.cef_browser().map(|b| b.identifier())
+    }
+
+    /// Runs `f` once the browser exists (now, if it does).
+    pub fn on_browser_ready(&self, f: impl FnOnce(&Self) + 'static) {
+        if self.cef_browser().is_some() {
+            f(self);
+        } else {
+            self.imp().ready_callbacks.borrow_mut().push(Box::new(f));
+        }
+    }
+
     /// Tells an extension its toolbar button was clicked with this page in
     /// front (`action.onClicked`); false when this CEF cannot.
     pub fn run_extension_action(&self, extension_id: &str) -> bool {
@@ -759,6 +777,10 @@ impl WebView {
         }
         if imp.active_for_extensions.take() {
             crate::extension_tabs::set_active_tab(id);
+        }
+        let ready = imp.ready_callbacks.take();
+        for f in ready {
+            f(self);
         }
         let Some(host) = self.host() else { return };
         if imp.close_requested.get() {

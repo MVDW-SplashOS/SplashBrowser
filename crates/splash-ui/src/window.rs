@@ -56,8 +56,16 @@ struct Tab {
     group: Option<GroupId>,
 }
 
-struct Inner {
+pub(crate) struct Inner {
     window: adw::ApplicationWindow,
+    /// The window's name to extensions (none for private windows).
+    ext_key: String,
+    tab_bar: adw::TabBar,
+    new_tab_button: gtk::Button,
+    /// Shows the page title in popup windows (in place of the tabs).
+    popup_title: gtk::Label,
+    /// An extension's popup window (no tab strip).
+    popup: Cell<bool>,
     tab_view: adw::TabView,
     toolbar: adw::ToolbarView,
     layer: gtk::Overlay,
@@ -169,6 +177,13 @@ impl BrowserWindow {
         // the room its tabs need, and scrolls when they don't fit); the rest
         // of the strip is free space to drag the window by.
         fit_tabs(&tab_bar);
+        let popup_title = gtk::Label::builder()
+            .visible(false)
+            .hexpand(true)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["heading"])
+            .build();
+        strip.append(&popup_title);
         strip.append(&tab_bar);
         new_tab.set_valign(gtk::Align::Center);
         strip.append(&new_tab);
@@ -195,8 +210,14 @@ impl BrowserWindow {
             window.add_css_class("private");
         }
 
+        static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
         let inner = Rc::new(Inner {
             window: window.clone(),
+            ext_key: if private { String::new() } else { format!("w{}", NEXT_KEY.fetch_add(1, Ordering::Relaxed)) },
+            tab_bar: tab_bar.clone(),
+            new_tab_button: new_tab.clone(),
+            popup_title: popup_title.clone(),
+            popup: Cell::new(false),
             tab_view,
             toolbar: toolbar.clone(),
             layer,
@@ -221,6 +242,9 @@ impl BrowserWindow {
             closing: Cell::new(false),
         });
         inner.connect(app);
+        if !private {
+            crate::extension_host::register(&inner);
+        }
         Self { window, inner }
     }
 
@@ -240,6 +264,11 @@ impl BrowserWindow {
 
     pub fn is_private(&self) -> bool {
         self.inner.private
+    }
+
+    /// The window's name in the extension host (empty: private).
+    pub fn extension_key(&self) -> String {
+        self.inner.ext_key.clone()
     }
 
     /// The pages open in this window, in tab order (collapsed groups last).
@@ -593,10 +622,32 @@ impl Inner {
         // the tab in front in the window last used is the extensions' active tab
         let this = Rc::downgrade(self);
         self.window.connect_is_active_notify(move |w| {
-            if let Some(view) = this.upgrade().and_then(|t| t.current()).filter(|_| w.is_active()) {
+            let Some(this) = this.upgrade() else { return };
+            if let Some(view) = this.current().filter(|_| w.is_active()) {
                 view.set_active_for_extensions();
             }
+            this.report_to_extensions();
+            crate::extensions::refresh_actions(None);
         });
+        // what extensions see of the window (chrome.windows, tab order)
+        let this = Rc::downgrade(self);
+        let report = move || {
+            if let Some(this) = this.upgrade() {
+                this.report_to_extensions();
+            }
+        };
+        let r = report.clone();
+        self.tab_view.connect_page_attached(move |_, _, _| r());
+        let r = report.clone();
+        self.tab_view.connect_page_detached(move |_, _, _| r());
+        let r = report.clone();
+        self.tab_view.connect_page_reordered(move |_, _, _| r());
+        for property in ["default-width", "default-height", "maximized", "fullscreened"] {
+            let r = report.clone();
+            self.window.connect_notify_local(Some(property), move |_, _| r());
+        }
+        let key = self.ext_key.clone();
+        self.window.connect_destroy(move |_| crate::extension_host::unregister(&key));
 
         let this = Rc::downgrade(self);
         self.tab_view.connect_indicator_activated(move |_, page| {
@@ -617,6 +668,8 @@ impl Inner {
                     }
                 }
                 this.sync_header();
+                this.report_to_extensions();
+                crate::extensions::refresh_actions(None);
             }
         });
 
@@ -662,6 +715,12 @@ impl Inner {
         let page = self.tab_view.append(&crate::error_page::wrap(&view, search));
         page.set_title(NEW_TAB_TITLE);
         self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), group: None });
+        let this = Rc::downgrade(self);
+        view.on_browser_ready(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.report_to_extensions();
+            }
+        });
 
         let this = Rc::downgrade(self);
         view.connect_picture_in_picture_window(move |view, popup, width, height| {
@@ -1454,6 +1513,98 @@ impl Inner {
                 this.on_tab_dragged(page, position);
             }
         });
+    }
+
+    // ---- the extension host (crate::extension_host) ----
+
+    pub(crate) fn extension_key(&self) -> &str {
+        &self.ext_key
+    }
+
+    pub(crate) fn gtk_window(&self) -> &adw::ApplicationWindow {
+        &self.window
+    }
+
+    /// Tells extensions (SplashOS's CEF) this window's state and tabs.
+    pub(crate) fn report_to_extensions(&self) {
+        if self.ext_key.is_empty() || self.closing.get() {
+            return;
+        }
+        let w = &self.window;
+        let state = if w.is_fullscreen() {
+            "fullscreen"
+        } else if w.is_maximized() {
+            "maximized"
+        } else {
+            "normal"
+        };
+        let (width, height) = if w.width() > 0 { (w.width(), w.height()) } else { w.default_size() };
+        let (tv, parked) = (&self.tab_view, &self.parking);
+        let tabs: Vec<i32> = (0..tv.n_pages())
+            .map(|i| tv.nth_page(i))
+            .chain((0..parked.n_pages()).map(|i| parked.nth_page(i)))
+            .filter_map(|page| self.tab_for_page(&page))
+            .filter_map(|v| v.browser_id())
+            .collect();
+        let active = self.current().and_then(|v| v.browser_id()).unwrap_or(0);
+        splash_engine::post_host_message(&serde_json::json!({
+            "type": "window",
+            "key": self.ext_key,
+            "focused": w.is_active(),
+            "left": 0, "top": 0, "width": width, "height": height,
+            "state": state,
+            "kind": if self.popup.get() { "popup" } else { "normal" },
+            "tabs": tabs,
+            "active": active,
+        }));
+    }
+
+    /// The tab of CEF browser `id`.
+    pub(crate) fn find_browser(&self, id: i32) -> Option<(adw::TabPage, WebView)> {
+        self.tabs.borrow().iter().find(|t| t.view.browser_id() == Some(id)).map(|t| (t.page.clone(), t.view.clone()))
+    }
+
+    /// tabs.create: a tab at `index` (-1: at the end).
+    pub(crate) fn add_tab_at(self: &Rc<Self>, uri: &str, select: bool, index: i32) -> WebView {
+        let id = self.add_tab(uri, select);
+        let page = self.page_of(id);
+        if index >= 0 && index < self.tab_view.n_pages() - 1 {
+            self.move_page(&page, index);
+        }
+        self.view_of(id).expect("just added")
+    }
+
+    pub(crate) fn view_of(&self, id: TabId) -> Option<WebView> {
+        self.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.view.clone())
+    }
+
+    pub(crate) fn first_view(&self) -> Option<WebView> {
+        self.tabs.borrow().first().map(|t| t.view.clone())
+    }
+
+    pub(crate) fn activate_page(self: &Rc<Self>, page: &adw::TabPage) {
+        // in a collapsed group: open the groups first
+        let parked = &self.parking;
+        if (0..parked.n_pages()).any(|i| parked.nth_page(i) == *page) {
+            self.expand_all();
+        }
+        self.tab_view.set_selected_page(page);
+        self.window.present();
+    }
+
+    pub(crate) fn close_tab_page(&self, page: &adw::TabPage) {
+        self.tab_view.close_page(page);
+    }
+
+    /// An extension's popup window: the page alone, no tab strip.
+    pub(crate) fn set_popup_mode(&self) {
+        self.popup.set(true);
+        self.tab_bar.set_visible(false);
+        self.new_tab_button.set_visible(false);
+        self.nav.set_visible(false);
+        self.popup_title.set_visible(true);
+        self.window.bind_property("title", &self.popup_title, "label").sync_create().build();
+        self.report_to_extensions();
     }
 
     fn tab_for_page(&self, page: &adw::TabPage) -> Option<WebView> {

@@ -44,6 +44,7 @@ pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
     set_download_observer, set_scheme_handler,
 };
+pub use extension_tabs::{post_host_message, query_host, set_host_handler};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use runtime::{Config, Runtime, run_subprocess};

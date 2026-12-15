@@ -1,0 +1,934 @@
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -550,6 +550,8 @@
+     "libcef/browser/alloy/alloy_browser_host_impl.cc",
+     "libcef/browser/alloy/alloy_browser_host_impl.h",
+     "libcef/browser/alloy/alloy_tab_interface.cc",
++    "libcef/browser/alloy/splash_extension_host.cc",
++    "libcef/browser/alloy/splash_extension_host.h",
+     "libcef/browser/alloy/alloy_tab_interface.h",
+     "libcef/browser/alloy/browser_platform_delegate_alloy.cc",
+     "libcef/browser/alloy/browser_platform_delegate_alloy.h",
+--- a/libcef/browser/alloy/alloy_tab_interface.h
++++ b/libcef/browser/alloy/alloy_tab_interface.h
+@@ -5,7 +5,12 @@
+ #ifndef CEF_LIBCEF_BROWSER_ALLOY_ALLOY_TAB_INTERFACE_H_
+ #define CEF_LIBCEF_BROWSER_ALLOY_ALLOY_TAB_INTERFACE_H_
+ 
++#include <set>
++#include <string>
++
+ #include "base/callback_list.h"
++#include "base/functional/function_ref.h"
++#include "url/gurl.h"
+ #include "components/split_tabs/split_tab_id.h"
+ #include "components/tabs/public/tab_interface.h"
+ #include "content/public/browser/web_contents_observer.h"
+@@ -35,13 +40,13 @@
+   void Close() override;
+   base::CallbackListSubscription RegisterWillDiscardContents(
+       WillDiscardContentsCallback callback) override;
+-  bool IsActivated() const override { return true; }
++  bool IsActivated() const override;
+   base::CallbackListSubscription RegisterDidActivate(
+       DidActivateCallback callback) override;
+   base::CallbackListSubscription RegisterWillDeactivate(
+       WillDeactivateCallback callback) override;
+   bool IsVisible() const override { return true; }
+-  bool IsSelected() const override { return true; }
++  bool IsSelected() const override { return IsActivated(); }
+   base::CallbackListSubscription RegisterDidBecomeVisible(
+       DidBecomeVisibleCallback callback) override;
+   base::CallbackListSubscription RegisterWillBecomeHidden(
+@@ -85,7 +90,28 @@
+   ui::UnownedUserDataHost& GetUnownedUserDataHost() override;
+   const ui::UnownedUserDataHost& GetUnownedUserDataHost() const override;
+ 
++  // content::WebContentsObserver (SplashBrowser: tabs.onUpdated for
++  // extensions, as TabsEventRouter::TabEntry does for strip tabs):
++  void NavigationEntryCommitted(
++      const content::LoadCommittedDetails& load_details) override;
++  void DidStopLoading() override;
++  void TitleWasSet(content::NavigationEntry* entry) override;
++
++  // SplashBrowser: the embedder says which tab the user has in front (only
++  // that one is active, once it has said so; else all are, as before) and
++  // which pages are no tabs to extensions (extension popups). See the
++  // cef_splash_* functions.
++  static void ForEachTab(base::FunctionRef<void(AlloyTabInterface&)> fn);
++  void Activate();
++  void HideFromExtensions() { hidden_from_extensions_ = true; }
++  bool hidden_from_extensions() const { return hidden_from_extensions_; }
++
+  private:
++  void TabUpdated(std::set<std::string> changed_property_names);
++  bool hidden_from_extensions_ = false;
++  GURL tab_url_;
++  bool complete_waiting_on_load_ = false;
++
+   // Tracks modal UI independently of the dialog's native presentation. The
+   // scope may outlive the WebContents that owns this adapter.
+   class ScopedTabModalUIImpl : public tabs::ScopedTabModalUI {
+--- a/libcef/browser/alloy/alloy_tab_interface.cc
++++ b/libcef/browser/alloy/alloy_tab_interface.cc
+@@ -4,7 +4,15 @@
+ 
+ #include "cef/libcef/browser/alloy/alloy_tab_interface.h"
+ 
++#include <algorithm>
++#include <vector>
++
++#include "base/no_destructor.h"
+ #include "base/notreached.h"
++#include "cef/include/internal/cef_export.h"
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++#include "cef/libcef/browser/browser_host_base.h"
++#include "cef/libcef/browser/thread_util.h"
+ #include "cef/libcef/browser/alloy/alloy_browser_host_impl.h"
+ #include "chrome/browser/history/history_tab_helper.h"
+ #include "chrome/browser/profiles/profile.h"
+@@ -13,6 +21,37 @@
+ #include "components/sessions/content/session_tab_helper.h"
+ #include "content/public/browser/navigation_controller.h"
+ #include "content/public/browser/web_contents.h"
++#include "extensions/buildflags/buildflags.h"
++
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++#include "chrome/browser/extensions/api/tabs/tabs_constants.h"
++#include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
++#include "chrome/browser/extensions/extension_action_dispatcher.h"
++#include "extensions/browser/extension_action.h"
++#include "extensions/browser/extension_action_manager.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/browser/permissions/active_tab_permission_granter.h"
++#endif
++
++namespace {
++
++// SplashBrowser: all tabs, oldest first, and the active one.
++std::vector<AlloyTabInterface*>& AllTabs() {
++  static base::NoDestructor<std::vector<AlloyTabInterface*>> tabs;
++  return *tabs;
++}
++AlloyTabInterface* g_active_tab = nullptr;
++bool g_active_tab_known = false;
++
++AlloyTabInterface* TabForBrowserId(int browser_id) {
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  if (!browser || !browser->IsAlloyStyle() || !browser->GetWebContents()) {
++    return nullptr;
++  }
++  return AlloyTabInterface::FromWebContents(browser->GetWebContents());
++}
++
++}  // namespace
+ 
+ AlloyTabInterface::AlloyTabInterface(content::WebContents* contents)
+     : content::WebContentsObserver(contents),
+@@ -22,6 +61,7 @@
+   tabs::TabLookupFromWebContents::CreateForWebContents(contents, this);
+   CreateSessionServiceTabHelper(contents);
+   SetSessionId(sessions::SessionTabHelper::IdForTab(contents).id());
++  AllTabs().push_back(this);
+   tab_features_->Init(*this, GetProfile());
+ 
+   // Support visited links. The HistoryTabHelper object is created in
+@@ -33,9 +73,92 @@
+   }
+ }
+ 
+-AlloyTabInterface::~AlloyTabInterface() = default;
++AlloyTabInterface::~AlloyTabInterface() {
++  std::erase(AllTabs(), this);
++  if (g_active_tab == this) {
++    g_active_tab = nullptr;
++  }
++}
++
++// static
++void AlloyTabInterface::ForEachTab(
++    base::FunctionRef<void(AlloyTabInterface&)> fn) {
++  for (AlloyTabInterface* tab : AllTabs()) {
++    fn(*tab);
++  }
++}
++
++bool AlloyTabInterface::IsActivated() const {
++  // in a window SplashBrowser reported: the tab in front of that window
++  if (const splash::Window* w =
++          splash::WindowOfContents(GetContents(), nullptr)) {
++    return w->active_browser == splash::BrowserIdOf(GetContents());
++  }
++  return !g_active_tab_known || g_active_tab == this;
++}
++
++void AlloyTabInterface::Activate() {
++  g_active_tab_known = true;
++  if (g_active_tab == this) {
++    return;
++  }
++  g_active_tab = this;
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  // (with reported windows, their updates send tabs.onActivated)
++  if (!hidden_from_extensions_ && web_contents() && !splash::HasWindows()) {
++    extensions::DispatchTabActivatedEventForContents(*web_contents());
++  }
++#endif
++}
++
++void AlloyTabInterface::NavigationEntryCommitted(
++    const content::LoadCommittedDetails& load_details) {
++  // 'loading' now, 'complete' on the first stop after it.
++  complete_waiting_on_load_ = true;
++  std::set<std::string> changed{extensions::tabs_constants::kStatusKey};
++  if (web_contents()->GetURL() != tab_url_) {
++    tab_url_ = web_contents()->GetURL();
++    changed.insert(extensions::tabs_constants::kUrlKey);
++  }
++  TabUpdated(std::move(changed));
++}
++
++void AlloyTabInterface::DidStopLoading() {
++  if (!complete_waiting_on_load_) {
++    return;
++  }
++  complete_waiting_on_load_ = false;
++  std::set<std::string> changed{extensions::tabs_constants::kStatusKey};
++  if (web_contents()->GetURL() != tab_url_) {
++    tab_url_ = web_contents()->GetURL();
++    changed.insert(extensions::tabs_constants::kUrlKey);
++  }
++  TabUpdated(std::move(changed));
++}
++
++void AlloyTabInterface::TitleWasSet(content::NavigationEntry* entry) {
++  TabUpdated({extensions::tabs_constants::kTitleKey});
++}
++
++void AlloyTabInterface::TabUpdated(std::set<std::string> changed) {
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  if (hidden_from_extensions_) {
++    return;
++  }
++  extensions::DispatchTabUpdatedEventForContents(web_contents(),
++                                                 std::move(changed));
++#endif
++}
+ 
+ void AlloyTabInterface::WebContentsDestroyed() {
++  if (g_active_tab == this) {
++    g_active_tab = nullptr;
++  }
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  if (!hidden_from_extensions_) {
++    extensions::DispatchTabRemovedEventForContents(*web_contents());
++  }
++#endif
+   will_detach_callbacks_.Notify(this, DetachReason::kDelete);
+   weak_ptr_factory_.InvalidateWeakPtrs();
+   tab_features_.reset();
+@@ -198,3 +321,79 @@
+ }
+ 
+ WEB_CONTENTS_USER_DATA_KEY_IMPL(AlloyTabInterface);
++
++// SplashBrowser's additions to the C API, found with dlsym (a stock libcef
++// lacks them). UI thread only; browser_id is CefBrowser::GetIdentifier().
++// Each returns 1 on success.
++
++// The user now has this tab in front: it is the active tab to extensions
++// (tabs.query, tabs.onActivated) from now on.
++extern "C" CEF_EXPORT int cef_splash_set_active_tab(int browser_id) {
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    return 0;
++  }
++  AlloyTabInterface* tab = TabForBrowserId(browser_id);
++  if (!tab) {
++    return 0;
++  }
++  tab->Activate();
++  return 1;
++}
++
++// This browser is no tab to extensions (an extension's popup): no tab
++// events, not in tabs.query, never active.
++extern "C" CEF_EXPORT int cef_splash_hide_from_extensions(int browser_id) {
++  if (!CEF_CURRENTLY_ON_UIT()) {
++    return 0;
++  }
++  AlloyTabInterface* tab = TabForBrowserId(browser_id);
++  if (!tab) {
++    return 0;
++  }
++  tab->HideFromExtensions();
++  return 1;
++}
++
++// The user clicked the toolbar button of an extension without a popup,
++// with this tab in front: grants activeTab and sends action.onClicked
++// (browserAction/pageAction.onClicked for MV2), as Chrome does.
++extern "C" CEF_EXPORT int cef_splash_extension_action_clicked(
++    int browser_id,
++    const char* extension_id) {
++#if BUILDFLAG(ENABLE_EXTENSIONS)
++  if (!CEF_CURRENTLY_ON_UIT() || !extension_id) {
++    return 0;
++  }
++  AlloyTabInterface* tab = TabForBrowserId(browser_id);
++  if (!tab || !tab->GetContents()) {
++    return 0;
++  }
++  content::WebContents* contents = tab->GetContents();
++  Profile* profile = tab->GetProfile();
++  const extensions::Extension* extension =
++      extensions::ExtensionRegistry::Get(profile)
++          ->enabled_extensions()
++          .GetByID(extension_id);
++  if (!extension) {
++    return 0;
++  }
++  extensions::ExtensionAction* action =
++      extensions::ExtensionActionManager::Get(profile)->GetExtensionAction(
++          *extension);
++  if (!action) {
++    return 0;
++  }
++  int tab_id = sessions::SessionTabHelper::IdForTab(contents).id();
++  if (!extensions::ActiveTabPermissionGranter::FromWebContents(contents)) {
++    extensions::ActiveTabPermissionGranter::CreateForWebContents(
++        contents, tab_id, profile);
++  }
++  extensions::ActiveTabPermissionGranter::FromWebContents(contents)
++      ->GrantIfRequested(extension);
++  extensions::ExtensionActionDispatcher::Get(profile)
++      ->DispatchExtensionActionClicked(*action, contents, extension);
++  return 1;
++#else
++  return 0;
++#endif
++}
+--- a/libcef/browser/chrome/extensions/chrome_extension_util.h
++++ b/libcef/browser/chrome/extensions/chrome_extension_util.h
+@@ -6,6 +6,8 @@
+ #define CEF_LIBCEF_BROWSER_CHROME_EXTENSIONS_CHROME_EXTENSION_UTIL_H_
+ #pragma once
+ 
++#include <vector>
++
+ namespace content {
+ class WebContents;
+ }  // namespace content
+@@ -25,6 +27,12 @@
+ // If |primary_only| is false then guest contents will also be matched.
+ bool IsAlloyContents(content::WebContents* contents, bool primary_only);
+ 
++// SplashBrowser: the Alloy style tabs tabs.query lists, oldest first: all
++// but the ones the embedder hid from extensions (extension popups).
++std::vector<content::WebContents*> GetAlloyTabsForQuery(
++    Profile* profile,
++    bool include_incognito);
++
+ }  // namespace cef
+ 
+ #endif  // CEF_LIBCEF_BROWSER_CHROME_EXTENSIONS_CHROME_EXTENSION_UTIL_H_
+--- a/libcef/browser/chrome/extensions/chrome_extension_util.cc
++++ b/libcef/browser/chrome/extensions/chrome_extension_util.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "cef/libcef/browser/chrome/extensions/chrome_extension_util.h"
+ 
++#include "cef/libcef/browser/alloy/alloy_tab_interface.h"
+ #include "cef/libcef/browser/browser_host_base.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/sessions/content/session_tab_helper.h"
+@@ -71,4 +72,26 @@
+   return false;
+ }
+ 
++std::vector<content::WebContents*> GetAlloyTabsForQuery(
++    Profile* profile,
++    bool include_incognito) {
++  std::vector<content::WebContents*> result;
++  AlloyTabInterface::ForEachTab([&](AlloyTabInterface& tab) {
++    content::WebContents* contents = tab.GetContents();
++    if (!contents || tab.hidden_from_extensions()) {
++      return;
++    }
++    Profile* tab_profile = tab.GetProfile();
++    if (tab_profile != profile &&
++        !(include_incognito && profile->IsSameOrParent(tab_profile))) {
++      return;
++    }
++    if (!IsAlloyContents(contents, /*primary_only=*/true)) {
++      return;
++    }
++    result.push_back(contents);
++  });
++  return result;
++}
++
+ }  // namespace cef
+--- /dev/null
++++ b/libcef/browser/alloy/splash_extension_host.h
+@@ -0,0 +1,74 @@
++// SplashBrowser: its windows and tabs for extensions.
++//
++// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
++// strip. SplashBrowser, which shows them, reports its windows here (which
++// browsers each holds, in tab order, the one in front, focus, bounds) and
++// gets requests back (open a tab or window, close or activate one, open an
++// extension's popup) over a small JSON channel: cef_splash_set_handler,
++// cef_splash_post and cef_splash_query, at the end of the .cc. Until it
++// reports a window, extensions see these tabs as before (no windows).
++
++#ifndef CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
++#define CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
++
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/values.h"
++#include "extensions/common/mojom/context_type.mojom-shared.h"
++#include "ui/gfx/geometry/rect.h"
++
++namespace content {
++class WebContents;
++}
++
++namespace extensions {
++class Extension;
++}
++
++namespace splash {
++
++struct Window {
++  std::string key;  // the embedder's name for it
++  int id = -1;      // the window id extensions see (a SessionID)
++  gfx::Rect bounds;
++  std::string type = "normal";   // normal | popup
++  std::string state = "normal";  // normal | minimized | maximized | fullscreen
++  std::vector<int> browsers;     // CefBrowser ids, in tab order
++  int active_browser = 0;
++  bool focused = false;
++  int64_t focus_order = 0;  // larger: focused later
++};
++
++bool HasWindows();
++std::vector<const Window*> Windows();
++const Window* FindWindow(int id);
++const Window* FindWindowByKey(const std::string& key);
++// The window focused last (the focused one, if any).
++const Window* LastFocusedWindow();
++// The window holding `contents` and its index there, or null.
++const Window* WindowOfContents(const content::WebContents* contents,
++                               int* index);
++content::WebContents* ActiveContents(const Window& window);
++// An extension function's "current window": the caller's own when it runs
++// in a tab, else the window focused last.
++const Window* CurrentWindowFor(content::WebContents* sender);
++content::WebContents* ContentsOfBrowser(int browser_id);
++int BrowserIdOf(const content::WebContents* contents);
++
++// The windows.Window object, scrubbed for `extension`.
++base::DictValue WindowValue(const Window& window,
++                            const extensions::Extension* extension,
++                            bool populate_tabs,
++                            extensions::mojom::ContextType context);
++
++// To the embedder. `reply` runs with its answer, or {"error": ...} when no
++// embedder listens.
++using Reply = base::OnceCallback<void(const base::DictValue&)>;
++void Request(base::DictValue message, Reply reply);
++void Notify(base::DictValue message);
++
++}  // namespace splash
++
++#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
+--- /dev/null
++++ b/libcef/browser/alloy/splash_extension_host.cc
+@@ -0,0 +1,484 @@
++// SplashBrowser: its windows and tabs for extensions (see the header).
++
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++
++#include <cstdlib>
++#include <cstring>
++#include <map>
++#include <memory>
++#include <set>
++
++#include "base/base64.h"
++#include "base/json/json_reader.h"
++#include "base/json/json_writer.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/no_destructor.h"
++#include "base/strings/stringprintf.h"
++#include "cef/include/internal/cef_export.h"
++#include "cef/libcef/browser/browser_host_base.h"
++#include "cef/libcef/browser/thread_util.h"
++#include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
++#include "chrome/browser/extensions/extension_tab_util.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/common/extensions/api/windows.h"
++#include "components/sessions/content/session_tab_helper.h"
++#include "components/sessions/core/session_id.h"
++#include "content/public/browser/web_contents.h"
++#include "extensions/browser/event_router.h"
++#include "extensions/browser/extension_action.h"
++#include "extensions/browser/extension_action_manager.h"
++#include "extensions/browser/extension_registry.h"
++#include "extensions/common/constants.h"
++#include "extensions/common/event_args.h"
++#include "third_party/skia/include/core/SkColor.h"
++#include "ui/gfx/image/image.h"
++
++namespace splash {
++
++namespace {
++
++struct Entry : Window {
++  raw_ptr<Profile> profile = nullptr;
++};
++
++std::vector<std::unique_ptr<Entry>>& Entries() {
++  static base::NoDestructor<std::vector<std::unique_ptr<Entry>>> entries;
++  return *entries;
++}
++
++// Browsers extensions were told about (tabs.onCreated).
++std::set<int>& KnownBrowsers() {
++  static base::NoDestructor<std::set<int>> known;
++  return *known;
++}
++
++int64_t g_focus_counter = 0;
++
++using Handler = void (*)(const char* json);
++Handler g_handler = nullptr;
++
++int g_next_request = 1;
++std::map<int, Reply>& Pending() {
++  static base::NoDestructor<std::map<int, Reply>> pending;
++  return *pending;
++}
++
++void Send(const base::DictValue& message) {
++  if (!g_handler) {
++    return;
++  }
++  if (auto json = base::WriteJson(message)) {
++    g_handler(json->c_str());
++  }
++}
++
++Entry* EntryByKey(const std::string& key) {
++  for (auto& e : Entries()) {
++    if (e->key == key) {
++      return e.get();
++    }
++  }
++  return nullptr;
++}
++
++void Broadcast(Profile* profile,
++               extensions::events::HistogramValue histogram,
++               const std::string& name,
++               base::ListValue args) {
++  if (!profile) {
++    return;
++  }
++  auto* router = extensions::EventRouter::Get(profile);
++  if (!router) {
++    return;
++  }
++  auto event_args = base::MakeRefCounted<extensions::EventArgs>();
++  event_args->data = std::move(args);
++  router->BroadcastEvent(std::make_unique<extensions::Event>(
++      histogram, name, std::move(event_args), profile));
++}
++
++std::string ColorString(SkColor c) {
++  return base::StringPrintf("#%02x%02x%02x%02x", SkColorGetR(c),
++                            SkColorGetG(c), SkColorGetB(c), SkColorGetA(c));
++}
++
++// {"type":"window","key","focused","left","top","width","height","state",
++//  "kind","tabs":[browser ids],"active":browser id}
++void UpdateWindow(const base::DictValue& m) {
++  const std::string* key = m.FindString("key");
++  if (!key) {
++    return;
++  }
++  Entry* w = EntryByKey(*key);
++  const bool created = !w;
++  if (created) {
++    auto entry = std::make_unique<Entry>();
++    entry->key = *key;
++    entry->id = SessionID::NewUnique().id();
++    w = entry.get();
++    Entries().push_back(std::move(entry));
++  }
++  if (const std::string* kind = m.FindString("kind")) {
++    w->type = *kind;
++  }
++  if (const std::string* state = m.FindString("state")) {
++    w->state = *state;
++  }
++  w->bounds.SetRect(m.FindInt("left").value_or(w->bounds.x()),
++                    m.FindInt("top").value_or(w->bounds.y()),
++                    m.FindInt("width").value_or(w->bounds.width()),
++                    m.FindInt("height").value_or(w->bounds.height()));
++
++  const int old_active = w->active_browser;
++  if (const base::ListValue* tabs = m.FindList("tabs")) {
++    w->browsers.clear();
++    for (const base::Value& v : *tabs) {
++      if (v.is_int()) {
++        w->browsers.push_back(v.GetInt());
++      }
++    }
++  }
++  w->active_browser = m.FindInt("active").value_or(w->active_browser);
++
++  // tabs carry their window's id; new ones are announced
++  std::vector<content::WebContents*> created_tabs;
++  for (int browser_id : w->browsers) {
++    content::WebContents* contents = ContentsOfBrowser(browser_id);
++    if (!contents) {
++      continue;
++    }
++    if (!w->profile) {
++      w->profile = Profile::FromBrowserContext(contents->GetBrowserContext());
++    }
++    if (auto* helper =
++            sessions::SessionTabHelper::FromWebContents(contents)) {
++      helper->SetWindowID(SessionID::FromSerializedValue(w->id));
++    }
++    if (KnownBrowsers().insert(browser_id).second) {
++      created_tabs.push_back(contents);
++    }
++  }
++
++  if (created) {
++    base::ListValue args;
++    args.Append(WindowValue(*w, nullptr, false,
++                            extensions::mojom::ContextType::kPrivilegedExtension));
++    Broadcast(w->profile, extensions::events::WINDOWS_ON_CREATED,
++              extensions::api::windows::OnCreated::kEventName,
++              std::move(args));
++  }
++  for (content::WebContents* contents : created_tabs) {
++    extensions::DispatchTabCreatedEventForContents(
++        *contents, BrowserIdOf(contents) == w->active_browser);
++  }
++  if (w->active_browser != old_active) {
++    if (content::WebContents* contents = ContentsOfBrowser(w->active_browser)) {
++      extensions::DispatchTabActivatedEventForContents(*contents);
++    }
++  }
++
++  if (std::optional<bool> focused = m.FindBool("focused")) {
++    if (*focused && !w->focused) {
++      for (auto& e : Entries()) {
++        e->focused = false;
++      }
++      w->focused = true;
++      w->focus_order = ++g_focus_counter;
++      base::ListValue args;
++      args.Append(w->id);
++      Broadcast(w->profile, extensions::events::WINDOWS_ON_FOCUS_CHANGED,
++                extensions::api::windows::OnFocusChanged::kEventName,
++                std::move(args));
++    } else if (!*focused && w->focused) {
++      w->focused = false;
++      base::ListValue args;
++      args.Append(extension_misc::kUnknownWindowId);
++      Broadcast(w->profile, extensions::events::WINDOWS_ON_FOCUS_CHANGED,
++                extensions::api::windows::OnFocusChanged::kEventName,
++                std::move(args));
++    }
++  }
++}
++
++void CloseWindow(const base::DictValue& m) {
++  const std::string* key = m.FindString("key");
++  if (!key) {
++    return;
++  }
++  auto& entries = Entries();
++  for (auto it = entries.begin(); it != entries.end(); ++it) {
++    if ((*it)->key != *key) {
++      continue;
++    }
++    Profile* profile = (*it)->profile;
++    int id = (*it)->id;
++    entries.erase(it);
++    base::ListValue args;
++    args.Append(id);
++    Broadcast(profile, extensions::events::WINDOWS_ON_REMOVED,
++              extensions::api::windows::OnRemoved::kEventName,
++              std::move(args));
++    return;
++  }
++}
++
++// {"type":"action_state","extension","browser"}: what the toolbar button
++// of that extension shows with that tab in front.
++base::DictValue ActionState(const base::DictValue& m) {
++  base::DictValue result;
++  const std::string* extension_id = m.FindString("extension");
++  content::WebContents* contents =
++      ContentsOfBrowser(m.FindInt("browser").value_or(0));
++  if (!extension_id || !contents) {
++    return result;
++  }
++  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
++  const extensions::Extension* extension =
++      extensions::ExtensionRegistry::Get(profile)->enabled_extensions().GetByID(
++          *extension_id);
++  if (!extension) {
++    return result;
++  }
++  extensions::ExtensionAction* action =
++      extensions::ExtensionActionManager::Get(profile)->GetExtensionAction(
++          *extension);
++  if (!action) {
++    return result;
++  }
++  const int tab_id = sessions::SessionTabHelper::IdForTab(contents).id();
++  result.Set("title", action->GetTitle(tab_id));
++  result.Set("badge", action->GetDisplayBadgeText(tab_id));
++  result.Set("badge_background",
++             ColorString(action->GetBadgeBackgroundColor(tab_id)));
++  result.Set("badge_text_color",
++             ColorString(action->GetBadgeTextColor(tab_id)));
++  result.Set("has_badge_background", action->HasBadgeBackgroundColor(tab_id));
++  result.Set("has_badge_text_color", action->HasBadgeTextColor(tab_id));
++  result.Set("enabled", action->GetIsVisible(tab_id));
++  result.Set("popup", action->HasPopup(tab_id)
++                          ? action->GetPopupUrl(tab_id).spec()
++                          : std::string());
++  gfx::Image icon = action->GetExplicitlySetIcon(tab_id);
++  if (icon.IsEmpty()) {
++    icon = action->GetDeclarativeIcon(tab_id);
++  }
++  if (!icon.IsEmpty()) {
++    scoped_refptr<base::RefCountedMemory> png = icon.As1xPNGBytes();
++    if (png && png->size()) {
++      result.Set("icon_png", base::Base64Encode(*png));
++    }
++  }
++  return result;
++}
++
++}  // namespace
++
++bool HasWindows() {
++  return !Entries().empty();
++}
++
++std::vector<const Window*> Windows() {
++  std::vector<const Window*> result;
++  for (auto& e : Entries()) {
++    result.push_back(e.get());
++  }
++  return result;
++}
++
++const Window* FindWindow(int id) {
++  for (auto& e : Entries()) {
++    if (e->id == id) {
++      return e.get();
++    }
++  }
++  return nullptr;
++}
++
++const Window* FindWindowByKey(const std::string& key) {
++  return EntryByKey(key);
++}
++
++const Window* LastFocusedWindow() {
++  const Window* best = nullptr;
++  for (auto& e : Entries()) {
++    if (!best || e->focus_order > best->focus_order) {
++      best = e.get();
++    }
++  }
++  return best;
++}
++
++const Window* WindowOfContents(const content::WebContents* contents,
++                               int* index) {
++  const int browser_id = BrowserIdOf(contents);
++  if (!browser_id) {
++    return nullptr;
++  }
++  for (auto& e : Entries()) {
++    for (size_t i = 0; i < e->browsers.size(); ++i) {
++      if (e->browsers[i] == browser_id) {
++        if (index) {
++          *index = static_cast<int>(i);
++        }
++        return e.get();
++      }
++    }
++  }
++  return nullptr;
++}
++
++const Window* CurrentWindowFor(content::WebContents* sender) {
++  if (const Window* own = WindowOfContents(sender, nullptr)) {
++    return own;
++  }
++  return LastFocusedWindow();
++}
++
++content::WebContents* ActiveContents(const Window& window) {
++  return ContentsOfBrowser(window.active_browser);
++}
++
++content::WebContents* ContentsOfBrowser(int browser_id) {
++  if (!browser_id) {
++    return nullptr;
++  }
++  auto browser = CefBrowserHostBase::GetBrowserForBrowserId(browser_id);
++  return browser && browser->IsAlloyStyle() ? browser->GetWebContents()
++                                            : nullptr;
++}
++
++int BrowserIdOf(const content::WebContents* contents) {
++  if (!contents) {
++    return 0;
++  }
++  auto browser = CefBrowserHostBase::GetBrowserForContents(
++      const_cast<content::WebContents*>(contents));
++  return browser ? browser->GetIdentifier() : 0;
++}
++
++base::DictValue WindowValue(const Window& window,
++                            const extensions::Extension* extension,
++                            bool populate_tabs,
++                            extensions::mojom::ContextType context) {
++  base::DictValue value;
++  value.Set("id", window.id);
++  value.Set("focused", window.focused);
++  value.Set("top", window.bounds.y());
++  value.Set("left", window.bounds.x());
++  value.Set("width", window.bounds.width());
++  value.Set("height", window.bounds.height());
++  value.Set("incognito", false);
++  value.Set("type", window.type);
++  value.Set("state", window.state);
++  value.Set("alwaysOnTop", false);
++  if (populate_tabs) {
++    base::ListValue tabs;
++    for (size_t i = 0; i < window.browsers.size(); ++i) {
++      content::WebContents* contents = ContentsOfBrowser(window.browsers[i]);
++      if (!contents) {
++        continue;
++      }
++      tabs.Append(extensions::ExtensionTabUtil::CreateTabObject(
++                      contents,
++                      extensions::ExtensionTabUtil::GetScrubTabBehavior(
++                          extension, context, contents),
++                      extension, nullptr, static_cast<int>(i))
++                      .ToValue());
++    }
++    value.Set("tabs", std::move(tabs));
++  }
++  return value;
++}
++
++void Request(base::DictValue message, Reply reply) {
++  if (!g_handler) {
++    base::DictValue error;
++    error.Set("error", "No browser window");
++    std::move(reply).Run(error);
++    return;
++  }
++  const int id = g_next_request++;
++  Pending()[id] = std::move(reply);
++  message.Set("request", id);
++  Send(message);
++}
++
++void Notify(base::DictValue message) {
++  Send(message);
++}
++
++}  // namespace splash
++
++// SplashBrowser's additions to the C API (found with dlsym); UI thread only.
++
++// Where requests and events for the embedder go (JSON, valid during the call).
++extern "C" CEF_EXPORT void cef_splash_set_handler(
++    void (*handler)(const char* json)) {
++  if (CEF_CURRENTLY_ON_UIT()) {
++    splash::g_handler = handler;
++  }
++}
++
++// From the embedder: "window" (a window's state), "window_closed", "reply"
++// (to a request). Returns 1 when understood.
++extern "C" CEF_EXPORT int cef_splash_post(const char* json) {
++  if (!CEF_CURRENTLY_ON_UIT() || !json) {
++    return 0;
++  }
++  std::optional<base::DictValue> m = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++  if (!m) {
++    return 0;
++  }
++  const std::string* type = m->FindString("type");
++  if (!type) {
++    return 0;
++  }
++  if (*type == "window") {
++    splash::UpdateWindow(*m);
++  } else if (*type == "window_closed") {
++    splash::CloseWindow(*m);
++  } else if (*type == "reply") {
++    auto& pending = splash::Pending();
++    auto it = pending.find(m->FindInt("request").value_or(0));
++    if (it == pending.end()) {
++      return 0;
++    }
++    splash::Reply reply = std::move(it->second);
++    pending.erase(it);
++    std::move(reply).Run(*m);
++  } else {
++    return 0;
++  }
++  return 1;
++}
++
++// Answers a question ("action_state"); free the result with
++// cef_splash_free. Null when not understood.
++extern "C" CEF_EXPORT char* cef_splash_query(const char* json) {
++  if (!CEF_CURRENTLY_ON_UIT() || !json) {
++    return nullptr;
++  }
++  std::optional<base::DictValue> m = base::JSONReader::ReadDict(json, base::JSON_PARSE_RFC);
++  if (!m || !m->FindString("type")) {
++    return nullptr;
++  }
++  base::DictValue result;
++  if (*m->FindString("type") == "action_state") {
++    result = splash::ActionState(*m);
++  } else {
++    return nullptr;
++  }
++  std::optional<std::string> out = base::WriteJson(result);
++  if (!out) {
++    return nullptr;
++  }
++  char* copy = static_cast<char*>(std::malloc(out->size() + 1));
++  std::memcpy(copy, out->c_str(), out->size() + 1);
++  return copy;
++}
++
++extern "C" CEF_EXPORT void cef_splash_free(char* p) {
++  std::free(p);
++}

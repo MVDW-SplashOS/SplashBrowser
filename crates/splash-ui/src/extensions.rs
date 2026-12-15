@@ -413,6 +413,30 @@ fn current_tab(widget: &gtk::Widget) -> Option<WebView> {
 /// What clicking an extension's toolbar action does, given the widget its
 /// popup hangs from.
 fn action_handler(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc<dyn Fn(&gtk::Widget)> {
+    if e.id != PIP_EXTENSION {
+        // SplashOS's CEF knows the button's state now (the extension may
+        // have changed its popup); a stock one falls through
+        let (id, fallback) = (e.id.clone(), action_handler_from_manifest(e, open_tab));
+        return Rc::new(move |w| {
+            if let Some(view) = current_tab(w)
+                && let Some(state) = action_state(&id, &view)
+            {
+                match state.popup.as_deref() {
+                    Some(url) => show_popup(w, url),
+                    None => {
+                        view.run_extension_action(&id);
+                    }
+                }
+                return;
+            }
+            fallback(w);
+        });
+    }
+    action_handler_from_manifest(e, open_tab)
+}
+
+/// What the manifest says a click does (a stock CEF).
+fn action_handler_from_manifest(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc<dyn Fn(&gtk::Widget)> {
     let action = e.manifest.action.clone().unwrap_or_default();
     if let Some(popup) = action.popup {
         let url = e.url(&popup);
@@ -452,6 +476,143 @@ fn action_handler(e: &Extension, open_tab: Rc<dyn Fn(&str)>) -> Rc<dyn Fn(&gtk::
         });
         dialog.present(Some(w));
     })
+}
+
+/// A pinned toolbar button, redrawn when its extension changes it.
+struct ActionButton {
+    button: glib::WeakRef<gtk::Button>,
+    extension: String,
+    title: String,
+    icon: gtk::Image,
+    /// The manifest's icon, for when the extension stops setting its own.
+    default_icon: Extension,
+    badge: gtk::Label,
+}
+
+thread_local! {
+    static ACTION_BUTTONS: RefCell<Vec<ActionButton>> = const { RefCell::new(Vec::new()) };
+    static MENU_BUTTONS: RefCell<Vec<glib::WeakRef<gtk::MenuButton>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// What an extension's button shows for a tab (SplashOS's CEF).
+struct ActionState {
+    title: String,
+    badge: String,
+    badge_background: Option<String>,
+    badge_text_color: Option<String>,
+    enabled: bool,
+    popup: Option<String>,
+    icon: Option<gdk::Texture>,
+}
+
+fn action_state(extension: &str, view: &WebView) -> Option<ActionState> {
+    let browser = view.browser_id()?;
+    let v = splash_engine::query_host(
+        &serde_json::json!({"type": "action_state", "extension": extension, "browser": browser}),
+    )?;
+    let text = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or_default().to_owned();
+    v.get("enabled")?;
+    let color = |k: &str, has: &str| v.get(has).and_then(|x| x.as_bool()).unwrap_or(false).then(|| text(k));
+    let icon = v.get("icon_png").and_then(|x| x.as_str()).and_then(|b64| {
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok()
+    });
+    Some(ActionState {
+        title: text("title"),
+        badge: text("badge"),
+        badge_background: color("badge_background", "has_badge_background"),
+        badge_text_color: color("badge_text_color", "has_badge_text_color"),
+        enabled: v.get("enabled").and_then(|x| x.as_bool()).unwrap_or(true),
+        popup: Some(text("popup")).filter(|p| !p.is_empty()),
+        icon,
+    })
+}
+
+/// "#rrggbbaa" as Pango's "#rrggbb" (badges are opaque); None for anything
+/// else.
+fn pango_color(hex: &str) -> Option<String> {
+    let h = hex.strip_prefix('#').filter(|h| h.len() == 8 && h.chars().all(|c| c.is_ascii_hexdigit()))?;
+    Some(format!("#{}", &h[..6]))
+}
+
+fn refresh_button(button: &gtk::Button) {
+    ACTION_BUTTONS.with_borrow(|l| {
+        let Some(entry) = l.iter().find(|b| b.button.upgrade().as_ref() == Some(button)) else { return };
+        let state = current_tab(button.upcast_ref()).and_then(|v| action_state(&entry.extension, &v));
+        let Some(state) = state else {
+            entry.badge.set_visible(false);
+            return;
+        };
+        button.set_tooltip_text(Some(if state.title.is_empty() { &entry.title } else { &state.title }));
+        log::debug!(
+            "{}: badge {:?}, popup {:?}, icon {}",
+            entry.extension,
+            state.badge,
+            state.popup,
+            state.icon.is_some()
+        );
+        match &state.icon {
+            Some(texture) => entry.icon.set_paintable(Some(texture)),
+            None => {
+                let default = action_icon(&entry.default_icon, 16);
+                match default.paintable() {
+                    Some(p) => entry.icon.set_paintable(Some(&p)),
+                    None => entry.icon.set_icon_name(default.icon_name().as_deref()),
+                }
+            }
+        }
+        button.set_opacity(if state.enabled { 1.0 } else { 0.5 });
+        entry.badge.set_visible(!state.badge.is_empty());
+        if !state.badge.is_empty() {
+            let bg = state.badge_background.as_deref().and_then(pango_color).unwrap_or_else(|| "#555555".into());
+            let fg = state.badge_text_color.as_deref().and_then(pango_color).unwrap_or_else(|| "#ffffff".into());
+            let markup = format!(
+                "<span background=\"{bg}\" foreground=\"{fg}\" size=\"x-small\" weight=\"bold\"> {} </span>",
+                glib::markup_escape_text(&state.badge)
+            );
+            entry.badge.set_markup(&markup);
+        }
+    });
+}
+
+/// Redraws the buttons of `extension` (all with None), as the extension or
+/// the tab in front changed.
+pub fn refresh_actions(extension: Option<&str>) {
+    let buttons: Vec<gtk::Button> = ACTION_BUTTONS.with_borrow(|l| {
+        l.iter().filter(|b| extension.is_none_or(|e| e == b.extension)).filter_map(|b| b.button.upgrade()).collect()
+    });
+    for b in buttons {
+        refresh_button(&b);
+    }
+}
+
+/// action.openPopup: the extension's popup from its button in `window` (or
+/// from the extensions menu when it is not pinned).
+pub fn open_popup(window: &gtk::Window, extension: &str) -> Result<(), String> {
+    let in_window = |w: &gtk::Widget| w.root().and_downcast::<gtk::Window>().as_ref() == Some(window) && w.is_mapped();
+    let anchor: Option<gtk::Widget> = ACTION_BUTTONS
+        .with_borrow(|l| {
+            l.iter()
+                .filter(|b| b.extension == extension)
+                .filter_map(|b| b.button.upgrade())
+                .find(|b| in_window(b.upcast_ref()))
+                .map(|b| b.upcast())
+        })
+        .or_else(|| {
+            MENU_BUTTONS.with_borrow(|l| {
+                l.iter().filter_map(|b| b.upgrade()).find(|b| in_window(b.upcast_ref())).map(|b| b.upcast())
+            })
+        });
+    let anchor = anchor.ok_or("The browser window has no extension buttons")?;
+    let state_popup = current_tab(&anchor).and_then(|v| action_state(extension, &v)).and_then(|s| s.popup);
+    let manifest_popup = || {
+        let e = loaded().into_iter().find(|e| e.id == extension)?;
+        e.manifest.action.as_ref()?.popup.as_ref().map(|p| e.url(p))
+    };
+    let url = state_popup.or_else(manifest_popup).ok_or("The extension has no popup")?;
+    show_popup(&anchor, &url);
+    Ok(())
 }
 
 fn action_icon(e: &Extension, size: i32) -> gtk::Image {
@@ -523,8 +684,36 @@ pub fn toolbar(open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Box {
 }
 
 fn pinned_button(e: &Extension, open_tab: Rc<dyn Fn(&str)>, manage: Rc<dyn Fn()>) -> gtk::Button {
-    let button =
-        gtk::Button::builder().child(&action_icon(e, 16)).tooltip_text(action_title(e)).css_classes(["flat"]).build();
+    let icon = action_icon(e, 16);
+    let badge = gtk::Label::builder()
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .css_classes(["extension-badge"])
+        .visible(false)
+        .can_target(false)
+        .build();
+    let face = gtk::Overlay::builder().child(&icon).build();
+    face.add_overlay(&badge);
+    let button = gtk::Button::builder().child(&face).tooltip_text(action_title(e)).css_classes(["flat"]).build();
+    if e.id != PIP_EXTENSION {
+        ACTION_BUTTONS.with_borrow_mut(|l| {
+            l.retain(|b| b.button.upgrade().is_some());
+            l.push(ActionButton {
+                button: button.downgrade(),
+                extension: e.id.clone(),
+                title: action_title(e),
+                icon: icon.clone(),
+                default_icon: e.clone(),
+                badge,
+            });
+        });
+        let b = button.downgrade();
+        glib::idle_add_local_once(move || {
+            if let Some(b) = b.upgrade() {
+                refresh_button(&b);
+            }
+        });
+    }
     if e.id == PIP_EXTENSION {
         // greyed out while the tab has no video
         button.set_action_name(Some("win.picture-in-picture"));
@@ -554,6 +743,10 @@ fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc
         .build();
     let popover = gtk::Popover::builder().child(&list).build();
     button.set_popover(Some(&popover));
+    MENU_BUTTONS.with_borrow_mut(|l| {
+        l.retain(|b| b.upgrade().is_some());
+        l.push(button.downgrade());
+    });
     let heading = gtk::Label::builder()
         .label("Extensions")
         .xalign(0.0)

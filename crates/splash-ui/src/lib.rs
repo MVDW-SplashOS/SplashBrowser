@@ -6,6 +6,7 @@ pub mod bookmarks;
 mod context_menu;
 pub mod downloads;
 mod error_page;
+mod extension_host;
 pub mod extensions;
 mod favicons;
 pub mod history;
@@ -19,6 +20,7 @@ pub mod ui;
 pub mod widevine;
 mod window;
 
+pub use extension_host::init as init_extension_host;
 pub use window::{BrowserWindow, OPEN_WINDOW, TabId, open_window, style_private_windows};
 
 pub const APP_ID: &str = "com.splashos.Browser";

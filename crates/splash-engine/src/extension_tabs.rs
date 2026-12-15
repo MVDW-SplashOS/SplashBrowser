@@ -1,22 +1,34 @@
 //! Pages as tabs to extensions, with SplashOS's CEF
-//! (engine/patches/splash/extension-tabs-*): which tab the user has in
-//! front (`tabs.query({active: true})`, `tabs.onActivated`), which pages are
-//! no tabs (extension popups), and toolbar clicks on extensions without a
-//! popup (`action.onClicked`).
+//! (engine/patches/splash/extension-*): which tab the user has in front,
+//! which pages are no tabs (extension popups), toolbar clicks
+//! (`action.onClicked`), and the browser's windows (the extension host: the
+//! UI reports its windows and tabs, CEF asks it to open, close and focus
+//! them, see `set_host_handler`).
 //!
 //! The functions are SplashOS additions to libcef, looked up at run time: a
 //! stock CEF lacks them, and then nothing here does anything.
 
-use std::ffi::{CString, c_char, c_int};
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, c_char, c_int};
+use std::rc::Rc;
 use std::sync::OnceLock;
 
 type ById = unsafe extern "C" fn(c_int) -> c_int;
 type Clicked = unsafe extern "C" fn(c_int, *const c_char) -> c_int;
+type Listener = unsafe extern "C" fn(*const c_char);
+type SetHandler = unsafe extern "C" fn(Option<Listener>);
+type Post = unsafe extern "C" fn(*const c_char) -> c_int;
+type Query = unsafe extern "C" fn(*const c_char) -> *mut c_char;
+type Free = unsafe extern "C" fn(*mut c_char);
 
 struct Api {
     set_active_tab: Option<ById>,
     hide_from_extensions: Option<ById>,
     action_clicked: Option<Clicked>,
+    set_handler: Option<SetHandler>,
+    post: Option<Post>,
+    query: Option<Query>,
+    free: Option<Free>,
 }
 
 fn api() -> &'static Api {
@@ -28,18 +40,21 @@ fn api() -> &'static Api {
             // them); a missing symbol gives null.
             unsafe { libc::dlsym(libc::RTLD_DEFAULT, name.as_ptr()) }
         }
-        let (a, h, c) = (
-            find("cef_splash_set_active_tab"),
-            find("cef_splash_hide_from_extensions"),
-            find("cef_splash_extension_action_clicked"),
-        );
-        // SAFETY: SplashOS's libcef defines these with exactly these types.
-        unsafe {
-            Api {
-                set_active_tab: (!a.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, ById>(a)),
-                hide_from_extensions: (!h.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, ById>(h)),
-                action_clicked: (!c.is_null()).then(|| std::mem::transmute::<*mut libc::c_void, Clicked>(c)),
-            }
+        macro_rules! sym {
+            ($name:literal, $ty:ty) => {{
+                let p = find($name);
+                // SAFETY: SplashOS's libcef defines it with exactly this type.
+                (!p.is_null()).then(|| unsafe { std::mem::transmute::<*mut libc::c_void, $ty>(p) })
+            }};
+        }
+        Api {
+            set_active_tab: sym!("cef_splash_set_active_tab", ById),
+            hide_from_extensions: sym!("cef_splash_hide_from_extensions", ById),
+            action_clicked: sym!("cef_splash_extension_action_clicked", Clicked),
+            set_handler: sym!("cef_splash_set_handler", SetHandler),
+            post: sym!("cef_splash_post", Post),
+            query: sym!("cef_splash_query", Query),
+            free: sym!("cef_splash_free", Free),
         }
     })
 }
@@ -59,4 +74,63 @@ pub(crate) fn action_clicked(browser_id: i32, extension_id: &str) -> bool {
     let Ok(id) = CString::new(extension_id) else { return false };
     // SAFETY: as above; the string lives for the call
     api().action_clicked.is_some_and(|f| unsafe { f(browser_id, id.as_ptr()) } == 1)
+}
+
+type HostHandler = Rc<dyn Fn(serde_json::Value)>;
+
+thread_local! {
+    static HOST: RefCell<Option<HostHandler>> = const { RefCell::new(None) };
+}
+
+unsafe extern "C" fn on_host_message(json: *const c_char) {
+    if json.is_null() {
+        return;
+    }
+    // SAFETY: CEF passes a NUL-terminated string valid for the call
+    let text = unsafe { CStr::from_ptr(json) }.to_string_lossy();
+    let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    // out of the borrow: the handler may post back
+    let handler = HOST.with_borrow(Clone::clone);
+    if let Some(handler) = handler {
+        handler(message);
+    }
+}
+
+/// Receives CEF's requests and events for the browser's windows (JSON
+/// objects with a "type": create_tab, close_tab, activate_tab,
+/// create_window, update_window, close_window, open_popup, action_changed;
+/// those with a "request" wait for `post_host_message` with a "reply").
+/// False with a stock CEF.
+pub fn set_host_handler(handler: impl Fn(serde_json::Value) + 'static) -> bool {
+    let Some(set) = api().set_handler else { return false };
+    HOST.with_borrow_mut(|h| *h = Some(Rc::new(handler)));
+    // SAFETY: on the CEF UI thread; the function stays valid
+    unsafe { set(Some(on_host_message)) };
+    true
+}
+
+/// Tells CEF about a window ("window", "window_closed") or answers a
+/// request ("reply").
+pub fn post_host_message(message: &serde_json::Value) -> bool {
+    let Some(post) = api().post else { return false };
+    let Ok(json) = CString::new(message.to_string()) else { return false };
+    // SAFETY: on the CEF UI thread; the string lives for the call
+    unsafe { post(json.as_ptr()) == 1 }
+}
+
+/// Asks CEF ("action_state").
+pub fn query_host(question: &serde_json::Value) -> Option<serde_json::Value> {
+    let (query, free) = (api().query?, api().free?);
+    let json = CString::new(question.to_string()).ok()?;
+    // SAFETY: on the CEF UI thread; the answer is CEF's malloc'd string,
+    // copied and then freed with its own function
+    unsafe {
+        let answer = query(json.as_ptr());
+        if answer.is_null() {
+            return None;
+        }
+        let text = CStr::from_ptr(answer).to_string_lossy().into_owned();
+        free(answer);
+        serde_json::from_str(&text).ok()
+    }
 }

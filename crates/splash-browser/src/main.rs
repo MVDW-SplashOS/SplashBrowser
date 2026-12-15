@@ -135,7 +135,9 @@ fn main() -> ExitCode {
         action.connect_activate(glib::clone!(
             #[weak]
             app,
-            move |_, _| open_window(&app, &p, vec![p.start_page()], private)
+            move |_, _| {
+                open_window(&app, &p, vec![p.start_page()], private);
+            }
         ));
         app.add_action(&action);
         app.set_accels_for_action(&format!("app.{name}"), &[keys]);
@@ -157,6 +159,17 @@ fn main() -> ExitCode {
         }
     ));
     app.add_action(&restart);
+
+    // Extensions open tabs and windows (SplashOS's CEF).
+    let p = prefs.clone();
+    let a = app.downgrade();
+    if splash_ui::init_extension_host(move |uris| {
+        let app = a.upgrade()?;
+        let uris = if uris.is_empty() { vec![p.start_page()] } else { uris };
+        Some(open_window(&app, &p, uris, false))
+    }) {
+        log::info!("extension host: windows and tabs for extensions");
+    }
 
     // URLs from this launch open in the first window.
     let initial = Rc::new(RefCell::new(uris));
@@ -215,8 +228,10 @@ thread_local! {
     static BROWSER_WINDOWS: RefCell<Vec<BrowserWindow>> = const { RefCell::new(Vec::new()) };
 }
 
-fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, private: bool) {
+/// Returns the window's extension key (empty for private windows).
+fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, private: bool) -> String {
     let browser = BrowserWindow::new(app, prefs, private);
+    let key = browser.extension_key();
     for (i, uri) in uris.iter().enumerate() {
         browser.open_tab(uri, i == 0);
     }
@@ -236,6 +251,7 @@ fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, private
     });
     browser.window.present();
     BROWSER_WINDOWS.with_borrow_mut(|ws| ws.push(browser));
+    key
 }
 
 fn data_dir(env: &str, name: &str) -> PathBuf {
