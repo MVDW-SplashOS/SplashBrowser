@@ -41,19 +41,27 @@ pub fn init(profile: &Path) {
 fn watch(path: PathBuf, every: Duration) {
     let at_start = read(&path);
     glib::timeout_add_local(every, move || {
-        let now = read(&path);
-        if now.is_none() || now == at_start {
+        if !arrived(at_start.as_deref(), read(&path).as_deref()) {
             return glib::ControlFlow::Continue;
         }
         log::info!("Widevine installed or updated: protected video plays after a restart");
-        let s = STATE.with(Rc::clone);
-        s.restart.set(true);
-        let listeners: Vec<_> = s.listeners.borrow().clone();
-        for f in listeners {
-            f();
-        }
+        restart();
         glib::ControlFlow::Break
     });
+}
+
+/// The hint file names a module, and not the one loaded at start-up.
+fn arrived(at_start: Option<&str>, now: Option<&str>) -> bool {
+    now.is_some() && now != at_start
+}
+
+fn restart() {
+    let s = STATE.with(Rc::clone);
+    s.restart.set(true);
+    let listeners: Vec<_> = s.listeners.borrow().clone();
+    for f in listeners {
+        f();
+    }
 }
 
 /// A new Widevine is waiting for a restart.
@@ -70,33 +78,25 @@ pub fn connect_changed(f: impl Fn() + 'static) {
 mod tests {
     use super::*;
 
+    // No main loop here: timeouts go to the process-wide default context,
+    // and iterating it from a test thread would run other tests' sources.
     #[test]
-    fn asks_for_restart_when_the_hint_changes() {
-        let dir = std::env::temp_dir().join(format!("splash-widevine-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let hint = dir.join(HINT);
-        let ctx = glib::MainContext::default();
-        let _guard = ctx.acquire().unwrap();
-        watch(hint.clone(), Duration::from_millis(10));
+    fn asks_for_restart_when_a_new_module_arrives() {
+        let a = r#"{"Path":"/p/WidevineCdm/4.10.3112.0"}"#;
+        let b = r#"{"Path":"/p/WidevineCdm/4.10.3200.0"}"#;
+        assert!(!arrived(None, None));
+        assert!(arrived(None, Some(a)), "first download");
+        assert!(!arrived(Some(a), Some(a)), "the one loaded at start-up");
+        assert!(arrived(Some(a), Some(b)), "an update");
+        assert!(!arrived(Some(a), None), "removed: nothing new to load");
+
         let fired = Rc::new(Cell::new(false));
         connect_changed({
             let fired = fired.clone();
             move || fired.set(true)
         });
-        let spin = |ms| {
-            let end = std::time::Instant::now() + Duration::from_millis(ms);
-            while std::time::Instant::now() < end {
-                ctx.iteration(false);
-            }
-        };
-        // no module yet: nothing to say
-        spin(50);
-        assert!(!restart_needed() && !fired.get());
-        // Chromium downloads one
-        std::fs::create_dir_all(hint.parent().unwrap()).unwrap();
-        std::fs::write(&hint, r#"{"Path":"/x/WidevineCdm/4.10.3112.0"}"#).unwrap();
-        spin(50);
+        assert!(!restart_needed());
+        restart();
         assert!(restart_needed() && fired.get());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
