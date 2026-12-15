@@ -72,6 +72,18 @@
           "title": "Block Ads and Trackers",
           "subtitle": "Takes effect for pages loaded after the change",
           "default": true
+        },
+        {
+          "key": "custom-filters",
+          "type": "lines",
+          "title": "Custom Rules",
+          "subtitle": "Your own filters, in the syntax of uBlock Origin and Adblock Plus. Used together with the filter lists, at once.",
+          "monospace": true,
+          "placeholder": "One rule per line. ||ads.example.com^ blocks a site, example.com##.banner hides an element, @@||example.com^$document turns blocking off on a site. Lines starting with ! are comments.",
+          "default": "",
+          "enabled_when": {
+            "block-ads": true
+          }
         }
       ]
     }

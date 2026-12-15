@@ -149,6 +149,10 @@ the background, into the user's folder:
   the `adblock-resources` workflow rebuilds daily from the newest uBlock
   Origin release (lists call scriptlets only new uBO versions have).
 
+The user's own rules (Settings > Apps > Browser > Custom Rules, uBO /
+Adblock Plus syntax) are used with the lists, as an untrusted list named
+`custom`; changing them rebuilds the filters in the background.
+
 New filters apply at once, to open tabs too (the renderers get them in a
 message). A download that fails, or isn't what it should be, leaves the old
 copy in place. `SPLASH_NO_LIST_UPDATES` turns this off. The package's own

@@ -17,6 +17,8 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -36,6 +38,7 @@ fn main() -> ExitCode {
     }
     // The user's settings (SplashOS Settings → Apps → Browser).
     let prefs = Prefs::load();
+    set_custom_filters(prefs.custom_filters());
     let search = prefs.search_template();
     let uris: Vec<String> =
         args.iter().skip(1).filter(|a| !a.starts_with("--")).filter_map(|a| address::to_uri(a, &search)).collect();
@@ -102,6 +105,10 @@ fn main() -> ExitCode {
     prefs.connect_changed(|prefs| {
         log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });
         splash_engine::set_content_blocking(prefs.block_ads());
+        if set_custom_filters(prefs.custom_filters()) {
+            log::info!("settings changed: custom filter rules");
+            rebuild_blocker();
+        }
     });
 
     // New windows, private or not (also what pages and menus ask for).
@@ -288,11 +295,12 @@ fn check_lists() {
                 Err(e) => log::warn!("adblock: cannot update the scriptlets: {e}"),
             }
         }
+        let generation = BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
         let blocker = if changed { load_blocker().ok().flatten() } else { None };
         glib::MainContext::default().invoke(move || {
             UPDATING.set(false);
             if let Some(blocker) = blocker {
-                splash_engine::set_blocker(blocker);
+                apply_blocker(generation, blocker);
             }
         });
     });
@@ -302,7 +310,45 @@ fn check_lists() {
     }
 }
 
-/// The filters from the user's and the package's lists (through the cache).
+/// The user's own rules (Settings > Browser > Custom Rules).
+static CUSTOM_FILTERS: Mutex<String> = Mutex::new(String::new());
+/// Filter builds started; only the newest one's result is used.
+static BUILDS: AtomicU64 = AtomicU64::new(0);
+static APPLIED: AtomicU64 = AtomicU64::new(0);
+
+/// Whether the rules changed.
+fn set_custom_filters(text: String) -> bool {
+    let mut current = CUSTOM_FILTERS.lock().unwrap_or_else(|e| e.into_inner());
+    let changed = *current != text;
+    *current = text;
+    changed
+}
+
+/// Builds the filters again (in the background) and uses them at once.
+fn rebuild_blocker() {
+    let generation = BUILDS.fetch_add(1, Ordering::SeqCst) + 1;
+    let spawned = std::thread::Builder::new().name("filters".into()).spawn(move || {
+        let blocker = load_blocker();
+        glib::MainContext::default().invoke(move || match blocker {
+            Ok(Some(blocker)) => apply_blocker(generation, blocker),
+            Ok(None) => {}
+            Err(e) => log::warn!("adblock: {e}"),
+        });
+    });
+    if let Err(e) = spawned {
+        log::warn!("adblock: cannot rebuild the filters: {e}");
+    }
+}
+
+/// Uses a finished build unless a newer one was used already.
+fn apply_blocker(generation: u64, blocker: splash_adblock::Blocker) {
+    if APPLIED.fetch_max(generation, Ordering::SeqCst) < generation {
+        splash_engine::set_blocker(blocker);
+    }
+}
+
+/// The filters from the user's and the package's lists (through the cache),
+/// and the user's own rules.
 fn load_blocker() -> Result<Option<splash_adblock::Blocker>, String> {
     let adblock_dirs = adblock_dirs();
     let cache = std::env::var_os("SPLASH_CACHE_DIR")
@@ -310,7 +356,9 @@ fn load_blocker() -> Result<Option<splash_adblock::Blocker>, String> {
         .unwrap_or_else(|| glib::user_cache_dir().join("splash-browser"))
         .join("adblock");
     let dirs: Vec<&std::path::Path> = adblock_dirs.iter().map(PathBuf::as_path).collect();
-    splash_adblock::Blocker::load_dirs_cached(&dirs, &cache)
+    let custom = CUSTOM_FILTERS.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let custom = splash_adblock::List { name: "custom".into(), text: custom, trusted: false };
+    splash_adblock::Blocker::load_dirs_cached(&dirs, &cache, vec![custom])
 }
 
 fn engine_config() -> splash_engine::Config {

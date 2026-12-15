@@ -115,12 +115,19 @@ impl Blocker {
     /// version stay the same. A missing, stale or broken cache only costs
     /// a build (and is written again).
     pub fn load_dir_cached(dir: &Path, cache_dir: &Path) -> Result<Option<Self>, String> {
-        Self::load_dirs_cached(&[dir], cache_dir)
+        Self::load_dirs_cached(&[dir], cache_dir, Vec::new())
     }
 
-    /// [`Blocker::load_dirs`] through the cache of [`Blocker::load_dir_cached`].
-    pub fn load_dirs_cached(dirs: &[&Path], cache_dir: &Path) -> Result<Option<Self>, String> {
-        let Some((lists, resources)) = Self::read_dirs(dirs)? else { return Ok(None) };
+    /// [`Blocker::load_dirs`] through the cache of [`Blocker::load_dir_cached`],
+    /// with `extra` lists (the user's own rules) after the directories'.
+    pub fn load_dirs_cached(dirs: &[&Path], cache_dir: &Path, extra: Vec<List>) -> Result<Option<Self>, String> {
+        let extra: Vec<List> = extra.into_iter().filter(|l| !l.text.trim().is_empty()).collect();
+        let (mut lists, resources) = match Self::read_dirs(dirs)? {
+            Some(found) => found,
+            None if extra.is_empty() => return Ok(None),
+            None => (Vec::new(), Vec::new()),
+        };
+        lists.extend(extra);
         let key = cache_key(&lists, &resources);
         let path = cache_dir.join(CACHE_FILE);
         let t = Instant::now();

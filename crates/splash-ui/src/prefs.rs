@@ -197,6 +197,11 @@ impl Prefs {
     pub fn block_ads(&self) -> bool {
         self.get("block-ads").as_bool().unwrap_or(true)
     }
+
+    /// The user's own filter rules (uBO / Adblock Plus syntax), one a line.
+    pub fn custom_filters(&self) -> String {
+        self.get("custom-filters").as_str().unwrap_or_default().to_string()
+    }
 }
 
 /// Show the browser's page in SplashOS Settings (over D-Bus: Settings

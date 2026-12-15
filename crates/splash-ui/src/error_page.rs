@@ -65,7 +65,20 @@ fn explain(code: i32, host: &str) -> Explained {
             false,
         ),
         -6 => e("computer-fail-symbolic", "File Not Found", "The file does not exist or was moved.".into(), false),
-        -20 => e("dialog-warning-symbolic", "Page Blocked", "The content blocker blocked this page.".into(), false),
+        -20 => e(
+            "dialog-warning-symbolic",
+            "Page Blocked",
+            "The browser or an extension blocked this page. Websites can’t open some pages, such as files on your \
+             computer or extension pages."
+                .into(),
+            false,
+        ),
+        -379 => e(
+            "dialog-warning-symbolic",
+            "Page Not Working",
+            format!("{host} answered with an error instead of the page. It may be broken or moved."),
+            false,
+        ),
         _ => e(
             "dialog-warning-symbolic",
             "Page Unavailable",
