@@ -237,6 +237,7 @@ fn create_window(m: Value) {
 /// compositor's on Wayland).
 fn update_window(w: &Rc<Inner>, m: &Value) {
     let gw = w.gtk_window();
+    log::info!("an extension updates window {}: {m}", w.extension_key());
     let (dw, dh) = gw.default_size();
     if let (Some(width), Some(height)) =
         (int_of(m, "width").or(Some(dw as i64)), int_of(m, "height").or(Some(dh as i64)))

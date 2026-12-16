@@ -740,6 +740,26 @@ impl Inner {
                 );
             }
         });
+        // what the compositor does with the window (minimized, hidden...)
+        let this = Rc::downgrade(self);
+        self.window.connect_realize(move |w| {
+            let Some(toplevel) = w.surface().and_downcast::<gtk::gdk::Toplevel>() else { return };
+            let this = this.clone();
+            toplevel.connect_state_notify(move |t| {
+                if let Some(this) = this.upgrade() {
+                    log::info!("{}: state {:?}", this.log_name(), t.state());
+                }
+            });
+        });
+        for (signal, what) in [("map", "shown"), ("unmap", "hidden")] {
+            let this = Rc::downgrade(self);
+            self.window.connect_local(signal, false, move |_| {
+                if let Some(this) = this.upgrade() {
+                    log::info!("{}: {what}", this.log_name());
+                }
+                None
+            });
+        }
         let this = Rc::downgrade(self);
         self.window.connect_destroy(move |_| {
             if let Some(this) = this.upgrade() {
