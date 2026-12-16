@@ -153,6 +153,7 @@ fn main() -> ExitCode {
             let uris: Vec<String> = BROWSER_WINDOWS
                 .with_borrow(|ws| ws.iter().filter(|b| !b.is_private()).flat_map(|b| b.uris()).collect());
             RESTART.with_borrow_mut(|r| *r = Some(uris));
+            log::info!("restart: closing the windows");
             for window in app.windows() {
                 window.close();
             }
@@ -211,6 +212,7 @@ fn main() -> ExitCode {
     // properly instead of quitting under CEF's feet.
     let a = app.clone();
     glib::unix_signal_add_local(15, move || {
+        log::info!("SIGTERM: closing the windows");
         for window in a.windows() {
             window.close();
         }

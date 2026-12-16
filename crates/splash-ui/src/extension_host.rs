@@ -127,6 +127,7 @@ fn handle(m: Value) {
         }
         "close_window" => {
             if let Some(w) = window(str_of(&m, "window")) {
+                log::info!("an extension closes window {}", str_of(&m, "window"));
                 w.gtk_window().close();
             }
         }

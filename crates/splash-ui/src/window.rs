@@ -111,6 +111,8 @@ pub(crate) struct Inner {
     menu_page: RefCell<Option<adw::TabPage>>,
     /// Set while the window itself moves tabs (not the user dragging).
     reordering: Cell<bool>,
+    /// A tab of ours is being dragged (its page is detached meanwhile).
+    dragging: Cell<bool>,
     /// Views in their Picture-in-Picture window.
     pips: RefCell<Vec<(WebView, gtk::Window)>>,
     prefs: Prefs,
@@ -268,6 +270,7 @@ impl BrowserWindow {
             parking: adw::TabView::new(),
             menu_page: RefCell::new(None),
             reordering: Cell::new(false),
+            dragging: Cell::new(false),
             pips: RefCell::new(Vec::new()),
             prefs: prefs.clone(),
             private,
@@ -721,8 +724,14 @@ impl Inner {
             view
         });
         let this = Rc::downgrade(self);
-        self.tab_view.connect_page_detached(move |view, _, _| {
+        self.tab_view.connect_page_detached(move |view, page, _| {
             if let Some(this) = this.upgrade() {
+                // still one of our tabs, not moved by us, not closing: the
+                // user drags it (libadwaita detaches it for the drag)
+                let ours = this.tabs.borrow().iter().any(|t| &t.page == page);
+                if ours && !this.reordering.get() && !this.closing.get() {
+                    this.dragging.set(true);
+                }
                 log::info!(
                     "{}: page detached, {} left in view, {} tabs",
                     this.log_name(),
@@ -788,6 +797,7 @@ impl Inner {
         let this = Rc::downgrade(self);
         self.window.connect_close_request(move |_| {
             let Some(this) = this.upgrade() else { return glib::Propagation::Proceed };
+            log::info!("{}: asked to close ({} tabs)", this.log_name(), this.tabs.borrow().len());
             if this.tabs.borrow().is_empty() {
                 return glib::Propagation::Proceed;
             }
@@ -807,8 +817,12 @@ impl Inner {
     fn adopt(self: &Rc<Self>, page: &adw::TabPage) {
         if self.tabs.borrow().iter().any(|t| &t.page == page) {
             log::info!("{}: own page attached again", self.log_name());
+            if self.dragging.replace(false) {
+                self.check_dropped_outside(page);
+            }
             return;
         }
+        self.dragging.set(false);
         let source = ALL_WINDOWS.with_borrow(|l| {
             l.iter()
                 .filter_map(Weak::upgrade)
@@ -851,6 +865,39 @@ impl Inner {
             }
             source.report_to_extensions();
         }
+    }
+
+    /// A dragged tab came back. Some compositors (KWin) report a drop on
+    /// nothing as a cancelled drag, and libadwaita then puts the tab back
+    /// instead of asking for a new window. If the pointer is over none of
+    /// our windows once the drag is over, the tab was dropped outside: it
+    /// gets a window of its own.
+    fn check_dropped_outside(self: &Rc<Self>, page: &adw::TabPage) {
+        let (this, page) = (Rc::downgrade(self), page.clone());
+        // the compositor gives the pointer back to whatever is under it
+        glib::timeout_add_local_once(std::time::Duration::from_millis(200), move || {
+            let Some(this) = this.upgrade() else { return };
+            if this.tab_view.page_position(&page) < 0 || this.tabs.borrow().len() < 2 {
+                // gone meanwhile; or the only tab: its window is the new one
+                return;
+            }
+            let Some(pointer) = WidgetExt::display(&this.window).default_seat().and_then(|s| s.pointer()) else {
+                return;
+            };
+            let over_ours = ALL_WINDOWS.with_borrow(|l| {
+                l.iter()
+                    .filter_map(Weak::upgrade)
+                    .any(|w| w.window.surface().is_some_and(|surface| surface.device_position(&pointer).is_some()))
+            });
+            log::info!("{}: drag ended {} our windows", this.log_name(), if over_ours { "over" } else { "outside" });
+            if over_ours {
+                return;
+            }
+            let Some(factory) = EMPTY_WINDOW.with_borrow(Clone::clone) else { return };
+            if let Some(view) = factory(this.private) {
+                this.tab_view.transfer_page(&page, &view, 0);
+            }
+        });
     }
 
     /// For logs: the window's extension key, or its address.
@@ -1178,6 +1225,7 @@ impl Inner {
     }
 
     fn on_view_closed(self: &Rc<Self>, view: &WebView) {
+        log::info!("{}: a tab's page closed ({})", self.log_name(), view.uri());
         // closed while in Picture-in-Picture: its window goes too
         let pips: Vec<gtk::Window> =
             self.pips.borrow().iter().filter(|(v, _)| v == view).map(|(_, w)| w.clone()).collect();
@@ -1344,9 +1392,11 @@ impl Inner {
                 }
             }
         }
+        self.reordering.set(true);
         for page in &members {
             self.tab_view.transfer_page(page, &self.parking, self.parking.n_pages());
         }
+        self.reordering.set(false);
         if let Some(g) = self.groups.borrow_mut().iter_mut().find(|g| g.id == id) {
             g.collapsed = Some(at as u32);
         }
@@ -1360,9 +1410,11 @@ impl Inner {
         };
         let selected = self.tab_view.selected_page();
         let start = (at as i32).min(self.tab_view.n_pages());
+        self.reordering.set(true);
         for (position, page) in (start..).zip(&pages) {
             self.parking.transfer_page(page, &self.tab_view, position);
         }
+        self.reordering.set(false);
         if let Some(p) = selected {
             self.tab_view.set_selected_page(&p);
         }
