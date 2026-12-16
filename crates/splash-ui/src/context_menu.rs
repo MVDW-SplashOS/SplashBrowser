@@ -9,11 +9,14 @@ use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use splash_engine::{ContextMenu, MediaKind, WebView};
 
+use crate::window::Session;
+
 /// What the window does for a menu item.
 pub enum Command {
     NewTab(String),
     NewWindow(String),
     PrivateWindow(String),
+    TorWindow(String),
     /// Search the web for the words, in a new tab.
     Search(String),
     BookmarkPage,
@@ -32,10 +35,11 @@ fn quote(text: &str) -> String {
     }
 }
 
-/// Builds the menu for `menu` and shows it at the click. `private`: the
-/// page is in a private window (no "Open in Private Window" there, links
-/// open as new private tabs anyway).
-pub fn show(view: &WebView, menu: &ContextMenu, private: bool, run: Rc<dyn Fn(Command)>) {
+/// Builds the menu for `menu` and shows it at the click. In private
+/// windows there is no "Open in Private Window" (links open as new private
+/// tabs anyway), in Tor windows no "Open in Tor Window".
+pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn(Command)>) {
+    let private = session.is_private();
     let model = gio::Menu::new();
     let actions = gio::SimpleActionGroup::new();
     let add = |section: &gio::Menu, label: &str, name: &str, enabled: bool, f: Box<dyn Fn()>| {
@@ -57,6 +61,9 @@ pub fn show(view: &WebView, menu: &ContextMenu, private: bool, run: Rc<dyn Fn(Co
         add(&s, "Open Link in New Window", "link-window", true, cmd(Command::NewWindow, link.clone()));
         if !private {
             add(&s, "Open Link in Private Window", "link-private", true, cmd(Command::PrivateWindow, link.clone()));
+        }
+        if session != Session::Tor {
+            add(&s, "Open Link in Tor Window", "link-tor", true, cmd(Command::TorWindow, link.clone()));
         }
         model.append_section(None, &s);
         let s = gio::Menu::new();

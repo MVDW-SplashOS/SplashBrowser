@@ -27,12 +27,44 @@ use crate::tab_groups::{self, Edit, Group, GroupId};
 use crate::{address, downloads, extensions, favicons, site_info, ui, widevine};
 
 /// App actions the windows use (registered by the app, which owns windows):
-/// `app.open-window` with `(private, uri)`.
+/// `app.open-window` with `(session, uri)` ([`Session::code`]).
 pub const OPEN_WINDOW: &str = "open-window";
 
-/// Opens `uri` in a new window of the app (private or not).
-pub fn open_window(app: &impl IsA<gio::ActionGroup>, uri: &str, private: bool) {
-    app.activate_action(OPEN_WINDOW, Some(&(private, uri).to_variant()));
+/// Which session a window's pages are in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Session {
+    /// The user's profile.
+    #[default]
+    Normal,
+    /// In memory, gone when the last private window closes.
+    Private,
+    /// As private, but its own session, and every page goes through Tor.
+    Tor,
+}
+
+impl Session {
+    /// Private and Tor windows keep no history and run no extensions.
+    pub fn is_private(self) -> bool {
+        self != Session::Normal
+    }
+
+    /// As `app.open-window` carries it.
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    pub fn from_code(code: u8) -> Self {
+        match code {
+            1 => Session::Private,
+            2 => Session::Tor,
+            _ => Session::Normal,
+        }
+    }
+}
+
+/// Opens `uri` in a new window of the app.
+pub fn open_window(app: &impl IsA<gio::ActionGroup>, uri: &str, session: Session) {
+    app.activate_action(OPEN_WINDOW, Some(&(session.code(), uri).to_variant()));
 }
 
 /// Stable for the life of the tab and unique in the process (the extension
@@ -66,8 +98,8 @@ struct Tab {
     owner: Owner,
 }
 
-/// Opens an empty window (private or not, at a size); its tab view.
-type WindowFactory = Rc<dyn Fn(bool, Option<(i32, i32)>) -> Option<adw::TabView>>;
+/// Opens an empty window (of a session, at a size); its tab view.
+type WindowFactory = Rc<dyn Fn(Session, Option<(i32, i32)>) -> Option<adw::TabView>>;
 
 thread_local! {
     /// Every browser window, to find where a dragged tab came from.
@@ -77,7 +109,7 @@ thread_local! {
 }
 
 /// How to open an empty browser window (the app owns its windows).
-pub fn set_empty_window_factory(f: impl Fn(bool, Option<(i32, i32)>) -> Option<adw::TabView> + 'static) {
+pub fn set_empty_window_factory(f: impl Fn(Session, Option<(i32, i32)>) -> Option<adw::TabView> + 'static) {
     EMPTY_WINDOW.with_borrow_mut(|e| *e = Some(Rc::new(f)));
 }
 
@@ -123,8 +155,10 @@ pub(crate) struct Inner {
     /// Views in their Picture-in-Picture window.
     pips: RefCell<Vec<(WebView, gtk::Window)>>,
     prefs: Prefs,
-    /// A private window: its pages are in the private session.
+    /// A private (or Tor) window: its pages leave nothing behind.
     private: bool,
+    /// Which session its pages are in.
+    session: Session,
     /// The window waits for every page to close before it goes away.
     closing: Cell<bool>,
 }
@@ -135,7 +169,8 @@ pub struct BrowserWindow {
 }
 
 impl BrowserWindow {
-    pub fn new(app: &adw::Application, prefs: &Prefs, private: bool) -> Self {
+    pub fn new(app: &adw::Application, prefs: &Prefs, session: Session) -> Self {
+        let private = session.is_private();
         let back = ui::icon_button("go-previous-symbolic", "Back");
         let forward = ui::icon_button("go-next-symbolic", "Forward");
         let reload = ui::icon_button("view-refresh-symbolic", "Reload");
@@ -159,7 +194,13 @@ impl BrowserWindow {
         let windows = gio::Menu::new();
         windows.append(Some("New Window"), Some("app.new-window"));
         windows.append(Some("New Private Window"), Some("app.new-private-window"));
+        windows.append(Some("New Tor Window"), Some("app.new-tor-window"));
         menu.append_section(None, &windows);
+        if session == Session::Tor {
+            let tor = gio::Menu::new();
+            tor.append(Some("New Tor Circuits"), Some("win.new-tor-circuits"));
+            menu.append_section(None, &tor);
+        }
         let bookmarks_menu = gio::Menu::new();
         bookmarks::fill_menu(&bookmarks_menu);
         let marks = gio::Menu::new();
@@ -202,7 +243,9 @@ impl BrowserWindow {
         let start = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         start.append(&gtk::WindowControls::new(gtk::PackType::Start));
         strip.append(&gtk::WindowHandle::builder().child(&start).build());
-        if private {
+        if session == Session::Tor {
+            start.append(&crate::tor_page::strip_icon());
+        } else if private {
             let icon = gtk::Image::builder()
                 .icon_name(PRIVATE_ICON)
                 .pixel_size(16)
@@ -260,6 +303,9 @@ impl BrowserWindow {
         if private {
             window.add_css_class("private");
         }
+        if session == Session::Tor {
+            window.add_css_class("tor");
+        }
 
         static NEXT_KEY: AtomicU64 = AtomicU64::new(1);
         let inner = Rc::new(Inner {
@@ -293,6 +339,7 @@ impl BrowserWindow {
             pips: RefCell::new(Vec::new()),
             prefs: prefs.clone(),
             private,
+            session,
             closing: Cell::new(false),
         });
         inner.connect(app);
@@ -327,6 +374,10 @@ impl BrowserWindow {
 
     pub fn is_private(&self) -> bool {
         self.inner.private
+    }
+
+    pub fn session(&self) -> Session {
+        self.inner.session
     }
 
     /// The window's name in the extension host (empty: private).
@@ -376,6 +427,7 @@ pub(crate) const PRIVATE_ICON: &str = "user-not-tracked-symbolic";
 pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
+         window.tor toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #3d3846, 0.25); background-image: linear-gradient(90deg, alpha(#7d4698, 0.55), alpha(#613583, 0.35)); }
          .private-icon { padding: 0 8px 0 10px; }
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
@@ -450,6 +502,25 @@ impl Inner {
                 history::show(&s.window, open);
             }),
         );
+        // Tor windows: new circuits, then the page again over them
+        if self.session == Session::Tor {
+            ui::action(
+                app,
+                w,
+                "win",
+                "new-tor-circuits",
+                &[],
+                with(|s| {
+                    let this = Rc::downgrade(s);
+                    splash_engine::new_tor_circuits(move |ok| {
+                        log::info!("new Tor circuits: {}", if ok { "yes" } else { "Tor refused" });
+                        if let (true, Some(v)) = (ok, this.upgrade().and_then(|t| t.current())) {
+                            v.reload();
+                        }
+                    });
+                }),
+            );
+        }
         // the browser's settings are a page of SplashOS Settings
         ui::action(app, w, "win", "settings", &["<Control>comma"], prefs::open_in_settings);
         ui::action(app, w, "win", "focus-address", &["<Control>l", "F6"], with(|s| s.focus_address()));
@@ -743,7 +814,7 @@ impl Inner {
         let this = Rc::downgrade(self);
         self.tab_view.connect_create_window(move |_| {
             let this = this.upgrade()?;
-            log::info!("tab dragged out: opening a window (private: {})", this.private);
+            log::info!("tab dragged out: opening a window ({:?})", this.session);
             let view = this.open_window_for_tab();
             log::info!("tab dragged out: window {}", if view.is_some() { "opened" } else { "NOT opened" });
             view
@@ -785,12 +856,23 @@ impl Inner {
                 None
             });
         }
-        let this = Rc::downgrade(self);
-        self.window.connect_destroy(move |_| {
-            if let Some(this) = this.upgrade() {
-                log::info!("{}: window destroyed ({} tabs)", this.log_name(), this.tabs.borrow().len());
+        // gtk_window_destroy() only hides the window and takes it from the
+        // app: "destroy" waits for the last reference, which the app's
+        // window list holds. Leaving the app is the window closing.
+        let (this, window, key) = (Rc::downgrade(self), self.window.downgrade(), self.ext_key.clone());
+        let handler = Rc::new(RefCell::new(None));
+        let h = handler.clone();
+        *handler.borrow_mut() = Some(app.connect_window_removed(move |app, removed| {
+            if window.upgrade().is_some_and(|w| removed == w.upcast_ref::<gtk::Window>()) {
+                if let Some(this) = this.upgrade() {
+                    log::info!("{}: window closed ({} tabs)", this.log_name(), this.tabs.borrow().len());
+                }
+                crate::extension_host::unregister(&key);
+                if let Some(id) = h.borrow_mut().take() {
+                    app.disconnect(id);
+                }
             }
-        });
+        }));
         let r = report.clone();
         self.tab_view.connect_page_detached(move |_, _, _| r());
         let r = report.clone();
@@ -799,8 +881,6 @@ impl Inner {
             let r = report.clone();
             self.window.connect_notify_local(Some(property), move |_, _| r());
         }
-        let key = self.ext_key.clone();
-        self.window.connect_destroy(move |_| crate::extension_host::unregister(&key));
 
         let this = Rc::downgrade(self);
         self.tab_view.connect_indicator_activated(move |_, page| {
@@ -879,8 +959,8 @@ impl Inner {
             return;
         };
         log::info!("{}: tab arrives from {}", self.log_name(), source.log_name());
-        if source.private != self.private {
-            // private pages live in their own session: send it back
+        if source.session != self.session {
+            // pages live in their window's session: send it back
             let (page, here, back) = (page.clone(), self.tab_view.clone(), source.tab_view.clone());
             glib::idle_add_local_once(move || {
                 if here.page_position(&page) >= 0 {
@@ -985,7 +1065,7 @@ impl Inner {
                 this.tab_view.reorder_page(&page, if to > from { to - 1 } else { to });
                 return true;
             }
-            if source.private != this.private {
+            if source.session != this.session {
                 TAB_DROP_TAKEN.set(false);
                 return false;
             }
@@ -1157,7 +1237,7 @@ impl Inner {
         let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
         let (w, h) = (self.window.width(), self.window.height());
         let size = (w > 0 && h > 0).then(|| ((w * 3 / 4).max(480), (h * 3 / 4).max(360)));
-        factory(self.private, size)
+        factory(self.session, size)
     }
 
     /// For logs: the window's extension key, or its address.
@@ -1171,7 +1251,11 @@ impl Inner {
 
     fn add_tab(self: &Rc<Self>, uri: &str, select: bool) -> TabId {
         let id = TabId::next();
-        let view = if self.private { WebView::new_private() } else { WebView::new() };
+        let view = match self.session {
+            Session::Normal => WebView::new(),
+            Session::Private => WebView::new_private(),
+            Session::Tor => WebView::new_tor(),
+        };
         view.set_vexpand(true);
         let (prefs, v) = (self.prefs.clone(), view.downgrade());
         let search: Rc<dyn Fn(&str)> = Rc::new(move |words| {
@@ -1191,7 +1275,7 @@ impl Inner {
                 w.add_tab(url, false);
             }
         });
-        crate::new_tab_page::attach(&wrapped, &view, self.private, open_new_tab);
+        crate::new_tab_page::attach(&wrapped, &view, self.session, open_new_tab);
         self.tabs.borrow_mut().push(Tab {
             id,
             page: page.clone(),
@@ -1327,7 +1411,7 @@ impl Inner {
                     this.run_command(&v, c);
                 }
             });
-            context_menu::show(view, menu, this.private, run);
+            context_menu::show(view, menu, this.session, run);
         });
         let this = owner.clone();
         view.connect_closed(move |view| {
@@ -1388,7 +1472,12 @@ impl Inner {
             }
             Target::NewWindow | Target::PrivateWindow => {
                 if let Some(app) = self.window.application() {
-                    open_window(&app, url, self.private || target == Target::PrivateWindow);
+                    // a Tor window's links stay in Tor
+                    let session = match (self.session, target) {
+                        (Session::Normal, Target::PrivateWindow) => Session::Private,
+                        (session, _) => session,
+                    };
+                    open_window(&app, url, session);
                 }
             }
         }
@@ -1402,12 +1491,17 @@ impl Inner {
             }
             Command::NewWindow(uri) => {
                 if let Some(app) = app {
-                    open_window(&app, &uri, self.private);
+                    open_window(&app, &uri, self.session);
                 }
             }
             Command::PrivateWindow(uri) => {
                 if let Some(app) = app {
-                    open_window(&app, &uri, true);
+                    open_window(&app, &uri, Session::Private);
+                }
+            }
+            Command::TorWindow(uri) => {
+                if let Some(app) = app {
+                    open_window(&app, &uri, Session::Tor);
                 }
             }
             Command::Search(words) => {

@@ -164,16 +164,30 @@ wrap_app! {
                 "HttpsUpgrades".to_string(),
                 "HttpsFirstBalancedModeAutoEnable".to_string(),
                 "HttpsFirstModeV2ForTypicallySecureUsers".to_string(),
+                // Chromium keeps a connection to the default search engine
+                // open in every profile (Tor windows too): the search
+                // engine learns when the browser runs, for a few ms saved
+                "PreconnectToSearch".to_string(),
+                "SearchEnginePreconnect2".to_string(),
+                // Chromium's omnibox (not ours) asks google.com for its AI
+                // Mode in every profile at startup, Tor windows too
+                "AimEnabled".to_string(),
             ];
+            // Tor windows: site credentials for tor's SOCKS port (tor.rs)
+            let mut enabled: Vec<String> = crate::tor::feature_switch().into_iter().collect();
             for s in &shared.switches {
                 let s = s.trim_start_matches('-');
                 match s.split_once('=') {
                     Some(("disable-features", value)) => disabled.extend(value.split(',').map(String::from)),
+                    Some(("enable-features", value)) => enabled.extend(value.split(',').map(String::from)),
                     Some((name, value)) => switch(name, Some(value)),
                     None => switch(s, None),
                 }
             }
             switch("disable-features", Some(&disabled.join(",")));
+            if !enabled.is_empty() {
+                switch("enable-features", Some(&enabled.join(",")));
+            }
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {

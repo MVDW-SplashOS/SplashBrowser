@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use splash_ui::prefs::Prefs;
-use splash_ui::{APP_ID, BrowserWindow, address};
+use splash_ui::{APP_ID, BrowserWindow, Session, address};
 
 fn main() -> ExitCode {
     // Chromium subprocesses re-execute this binary: before anything else.
@@ -114,35 +114,64 @@ fn main() -> ExitCode {
         }
     });
 
-    // New windows, private or not (also what pages and menus ask for).
+    // New windows of a session (also what pages and menus ask for).
     let p = prefs.clone();
-    let open = gio::SimpleAction::new(splash_ui::OPEN_WINDOW, Some(&<(bool, String)>::static_variant_type()));
+    let open = gio::SimpleAction::new(splash_ui::OPEN_WINDOW, Some(&<(u8, String)>::static_variant_type()));
     open.connect_activate(glib::clone!(
         #[weak]
         app,
         move |_, arg| {
-            if let Some((private, uri)) = arg.and_then(|a| a.get::<(bool, String)>()) {
-                open_window(&app, &p, vec![uri], private);
+            if let Some((session, uri)) = arg.and_then(|a| a.get::<(u8, String)>()) {
+                open_window(&app, &p, vec![uri], Session::from_code(session));
             }
         }
     ));
     app.add_action(&open);
-    for (name, keys, private) in
-        [("new-window", "<Control>n", false), ("new-private-window", "<Control><Shift>n", true)]
-    {
+    for (name, keys, session) in [
+        ("new-window", "<Control>n", Session::Normal),
+        ("new-private-window", "<Control><Shift>n", Session::Private),
+        // as in Brave
+        ("new-tor-window", "<Alt><Shift>n", Session::Tor),
+    ] {
         let p = prefs.clone();
         let action = gio::SimpleAction::new(name, None);
         action.connect_activate(glib::clone!(
             #[weak]
             app,
             move |_, _| {
-                open_window(&app, &p, vec![p.start_page()], private);
+                // a Tor window starts on its own page (connecting, what it is)
+                let first = if session == Session::Tor { "about:blank".into() } else { p.start_page() };
+                open_window(&app, &p, vec![first], session);
             }
         ));
         app.add_action(&action);
         app.set_accels_for_action(&format!("app.{name}"), &[keys]);
     }
     splash_ui::style_private_windows();
+    // A window left the app: it closed (gtk_window_destroy; its "destroy"
+    // waits for references that BROWSER_WINDOWS holds).
+    app.connect_window_removed(|_, window| {
+        // Drop the entry outside the borrow: dropping it releases widgets,
+        // which can run handlers that look at the list again.
+        let gone = BROWSER_WINDOWS.with_borrow_mut(|ws| {
+            let i = ws.iter().position(|b| b.window.upcast_ref::<gtk::Window>() == window)?;
+            Some(ws.remove(i))
+        });
+        let Some(gone) = gone else { return };
+        let session = gone.session();
+        drop(gone);
+        // the last private window ends the private session, the last Tor
+        // window the Tor session (and tor)
+        if session != Session::Normal && BROWSER_WINDOWS.with_borrow(|ws| !ws.iter().any(|b| b.session() == session)) {
+            if session == Session::Tor {
+                splash_engine::end_tor_session();
+                log::info!("Tor session ended");
+            } else {
+                splash_engine::end_private_session();
+                log::info!("private session ended");
+            }
+        }
+    });
 
     // Restart (for extension changes): the open pages come back.
     let restart = gio::SimpleAction::new("restart", None);
@@ -164,9 +193,9 @@ fn main() -> ExitCode {
     // A tab dragged out of a window gets a window of its own.
     let p = prefs.clone();
     let a = app.downgrade();
-    splash_ui::set_empty_window_factory(move |private, size| {
+    splash_ui::set_empty_window_factory(move |session, size| {
         let app = a.upgrade()?;
-        Some(open_window_with(&app, &p, Vec::new(), private, size).1)
+        Some(open_window_with(&app, &p, Vec::new(), session, size).1)
     });
 
     // Extensions open tabs and windows (SplashOS's CEF).
@@ -175,7 +204,7 @@ fn main() -> ExitCode {
     if splash_ui::init_extension_host(move |uris| {
         let app = a.upgrade()?;
         let uris = if uris.is_empty() { vec![p.start_page()] } else { uris };
-        Some(open_window(&app, &p, uris, false))
+        Some(open_window(&app, &p, uris, Session::Normal))
     }) {
         log::info!("extension host: windows and tabs for extensions");
     }
@@ -185,7 +214,7 @@ fn main() -> ExitCode {
     let p = prefs.clone();
     app.connect_activate(move |app| {
         let uris = std::mem::take(&mut *initial.borrow_mut());
-        open_window(app, &p, if uris.is_empty() { vec![p.start_page()] } else { uris }, false);
+        open_window(app, &p, if uris.is_empty() { vec![p.start_page()] } else { uris }, Session::Normal);
     });
     let p = prefs.clone();
     app.connect_open(move |app, files, _| {
@@ -204,7 +233,7 @@ fn main() -> ExitCode {
             Some(())
         });
         if opened.is_none() {
-            open_window(app, &p, uris, false);
+            open_window(app, &p, uris, Session::Normal);
         }
     });
 
@@ -239,8 +268,8 @@ thread_local! {
 }
 
 /// Returns the window's extension key (empty for private windows).
-fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, private: bool) -> String {
-    open_window_with(app, prefs, uris, private, None).0
+fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, session: Session) -> String {
+    open_window_with(app, prefs, uris, session, None).0
 }
 
 /// Opens a window with `uris` (none: empty, for a dragged tab); its
@@ -249,10 +278,10 @@ fn open_window_with(
     app: &adw::Application,
     prefs: &Prefs,
     uris: Vec<String>,
-    private: bool,
+    session: Session,
     size: Option<(i32, i32)>,
 ) -> (String, adw::TabView) {
-    let browser = BrowserWindow::new(app, prefs, private);
+    let browser = BrowserWindow::new(app, prefs, session);
     if let Some((w, h)) = size {
         browser.window.set_default_size(w, h);
     }
@@ -261,20 +290,6 @@ fn open_window_with(
     for (i, uri) in uris.iter().enumerate() {
         browser.open_tab(uri, i == 0);
     }
-    browser.window.connect_destroy(move |window| {
-        // Drop the entry outside the borrow: dropping it releases widgets,
-        // which can run handlers that look at the list again.
-        let gone = BROWSER_WINDOWS.with_borrow_mut(|ws| {
-            let i = ws.iter().position(|b| &b.window == window)?;
-            Some(ws.remove(i))
-        });
-        drop(gone);
-        // the last private window ends the private session
-        if private && BROWSER_WINDOWS.with_borrow(|ws| !ws.iter().any(|b| b.is_private())) {
-            splash_engine::end_private_session();
-            log::info!("private session ended");
-        }
-    });
     browser.window.present();
     BROWSER_WINDOWS.with_borrow_mut(|ws| ws.push(browser));
     (key, tab_view)

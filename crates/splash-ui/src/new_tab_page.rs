@@ -14,6 +14,8 @@ use adw::prelude::*;
 use gtk::{gio, glib};
 use splash_engine::WebView;
 
+use crate::window::Session;
+
 use crate::{favicons, history, ui};
 
 const TILES: usize = 8;
@@ -107,11 +109,12 @@ fn style() {
 
 /// Puts the new tab page over `view` in `overlay`. `open_new_tab` opens a
 /// page in a new tab (a tile's middle click).
-pub fn attach(overlay: &gtk::Overlay, view: &WebView, private: bool, open_new_tab: Rc<dyn Fn(&str)>) {
+pub fn attach(overlay: &gtk::Overlay, view: &WebView, session: Session, open_new_tab: Rc<dyn Fn(&str)>) {
     style();
-    if private {
-        attach_private(overlay, view);
-        return;
+    match session {
+        Session::Tor => return crate::tor_page::attach(overlay, view),
+        Session::Private => return attach_private(overlay, view),
+        Session::Normal => {}
     }
     let grid = gtk::FlowBox::builder()
         .max_children_per_line(4)

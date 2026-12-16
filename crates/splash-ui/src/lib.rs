@@ -16,6 +16,7 @@ pub mod prefs;
 mod side_panel;
 mod site_info;
 mod tab_groups;
+mod tor_page;
 // The shared SplashOS template (same file in every app): keep it verbatim.
 #[rustfmt::skip]
 pub mod ui;
@@ -23,6 +24,8 @@ pub mod widevine;
 mod window;
 
 pub use extension_host::init as init_extension_host;
-pub use window::{BrowserWindow, OPEN_WINDOW, TabId, open_window, set_empty_window_factory, style_private_windows};
+pub use window::{
+    BrowserWindow, OPEN_WINDOW, Session, TabId, open_window, set_empty_window_factory, style_private_windows,
+};
 
 pub const APP_ID: &str = "com.splashos.Browser";

@@ -4,6 +4,9 @@
 
 #![allow(clippy::too_many_arguments)] // the wrap_client! constructor takes every handler
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use cef::*;
 use gtk::glib;
 use gtk::prelude::*;
@@ -16,6 +19,18 @@ thread_local! {
     /// The in-memory profile private views share while any is open (one
     /// session, as in other browsers: closing the last private window ends it).
     static PRIVATE: std::cell::RefCell<Option<RequestContext>> = const { std::cell::RefCell::new(None) };
+    /// The Tor session: in memory as the private one, but its own (sites
+    /// see neither session from the other) and behind tor's SOCKS port.
+    static TOR: std::cell::RefCell<TorContext> = const { std::cell::RefCell::new(TorContext::None) };
+}
+
+/// The Tor session's context: CEF initializes a new one asynchronously,
+/// and its proxy can only be set after that.
+enum TorContext {
+    None,
+    /// Waiting for CEF: what to run with it (or with nothing: it failed).
+    Starting(RequestContext, Vec<Box<dyn FnOnce(Option<RequestContext>)>>),
+    Ready(RequestContext),
 }
 
 fn private_context() -> Option<RequestContext> {
@@ -32,6 +47,130 @@ fn private_context() -> Option<RequestContext> {
 /// views opened later start a new one.
 pub fn end_private_session() {
     PRIVATE.with_borrow_mut(|ctx| ctx.take());
+}
+
+fn set_preference(context: &RequestContext, name: &str, value: Option<Value>) -> bool {
+    let Some(mut value) = value else { return false };
+    // CEF needs storage to write an error into: a null string fails the call
+    let mut error = CefString::from(" ");
+    let ok = context.set_preference(Some(&name.into()), Some(&mut value), Some(&mut error)) == 1;
+    if !ok {
+        log::error!("Tor session: cannot set {name}: {}", error.to_string().trim());
+    }
+    ok
+}
+
+fn string_value(s: &str) -> Option<Value> {
+    let value = value_create()?;
+    value.set_string(Some(&s.into()));
+    Some(value)
+}
+
+type WithContext = Box<dyn FnOnce(Option<RequestContext>)>;
+
+/// Runs `f` with the Tor session's context once its proxy is set (creates
+/// it if needed); with `None` if that failed.
+fn with_tor_context(f: impl FnOnce(Option<RequestContext>) + 'static) {
+    let f: WithContext = Box::new(f);
+    let ready = TOR.with_borrow_mut(|tor| match tor {
+        TorContext::Ready(context) => Some((f, Some(context.clone()))),
+        TorContext::Starting(_, waiting) => {
+            waiting.push(f);
+            None
+        }
+        TorContext::None => Some((f, None)),
+    });
+    let Some((f, context)) = ready else { return };
+    if context.is_some() {
+        return f(context);
+    }
+    // a new one (outside the borrow: CEF may call the handler meanwhile)
+    let mut handler = TorContextHandler::new();
+    match request_context_create_context(Some(&RequestContextSettings::default()), Some(&mut handler)) {
+        Some(context) => TOR.with_borrow_mut(|tor| *tor = TorContext::Starting(context, vec![f])),
+        None => f(None),
+    }
+}
+
+wrap_request_context_handler! {
+    struct TorContextHandler {}
+
+    impl RequestContextHandler {
+        fn on_request_context_initialized(&self, _context: Option<&mut RequestContext>) {
+            // after with_tor_context stored the context
+            glib::idle_add_local_once(tor_context_initialized);
+        }
+    }
+}
+
+fn tor_context_initialized() {
+    let TorContext::Starting(context, waiting) = TOR.replace(TorContext::None) else { return };
+    let proxy = crate::tor::proxy_server().and_then(|server| {
+        let mut dict = dictionary_value_create()?;
+        dict.set_string(Some(&"mode".into()), Some(&"fixed_servers".into()));
+        dict.set_string(Some(&"server".into()), Some(&server.as_str().into()));
+        // no exceptions: even localhost goes to tor (which refuses it)
+        dict.set_string(Some(&"bypass_list".into()), Some(&"<-loopback>".into()));
+        let value = value_create()?;
+        value.set_dictionary(Some(&mut dict));
+        Some(value)
+    });
+    // never a page without the proxy (nor WebRTC around it)
+    let ok = set_preference(&context, "proxy", proxy)
+        && set_preference(&context, "webrtc.ip_handling_policy", string_value("disable_non_proxied_udp"));
+    // no preconnects or DNS prefetches (as Brave's Tor windows): pages
+    // only open the connections they use (2: never predict)
+    let never = value_create().inspect(|v| {
+        v.set_int(2);
+    });
+    set_preference(&context, "net.network_prediction_options", never);
+    let context = ok.then_some(context);
+    if let Some(c) = &context {
+        TOR.replace(TorContext::Ready(c.clone()));
+        log::info!("Tor session ready");
+    }
+    for f in waiting {
+        f(context.clone());
+    }
+}
+
+/// Forgets the Tor session (as [`end_private_session`]) and stops tor.
+pub fn end_tor_session() {
+    TOR.replace(TorContext::None);
+    crate::tor::stop();
+}
+
+/// New Tor circuits for the Tor session: tor builds new ones for new
+/// connections and the session's open connections are closed, so pages
+/// loaded after this do not share circuits with earlier ones. `done` runs
+/// when that is over (with whether tor took it).
+pub fn new_tor_circuits(done: impl FnOnce(bool) + 'static) {
+    crate::tor::new_identity(move |ok| {
+        let context = TOR.with_borrow(|t| match t {
+            TorContext::Ready(c) => Some(c.clone()),
+            _ => None,
+        });
+        let Some(context) = context else { return done(ok) };
+        // CEF calls the callback unchecked: it must not be null
+        let done: Once = Rc::new(RefCell::new(Some(Box::new(move || done(ok)))));
+        context.close_all_connections(Some(&mut ConnectionsClosed::new(done)));
+    });
+}
+
+type Once = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+wrap_completion_callback! {
+    struct ConnectionsClosed {
+        done: Once,
+    }
+
+    impl CompletionCallback {
+        fn on_complete(&self) {
+            if let Some(f) = self.done.borrow_mut().take() {
+                f();
+            }
+        }
+    }
 }
 
 fn window_info(view: &WebView) -> WindowInfo {
@@ -59,6 +198,19 @@ fn client(view: &WebView) -> Client {
 }
 
 pub(crate) fn create_browser(view: &WebView, uri: &str) {
+    if view.is_tor() {
+        let (weak, uri) = (view.downgrade(), uri.to_owned());
+        return with_tor_context(move |context| {
+            if let Some(view) = weak.upgrade() {
+                create_browser_in(&view, &uri, context);
+            }
+        });
+    }
+    let context = if view.is_private() { private_context() } else { None };
+    create_browser_in(view, uri, context);
+}
+
+fn create_browser_in(view: &WebView, uri: &str, mut context: Option<RequestContext>) {
     let window_info = window_info(view);
     let settings = BrowserSettings {
         windowless_frame_rate: 60,
@@ -68,10 +220,9 @@ pub(crate) fn create_browser(view: &WebView, uri: &str) {
     };
     let mut client = client(view);
     let mut extra_info = crate::adblock::browser_extra_info();
-    let mut context = if view.is_private() { private_context() } else { None };
     if view.is_private() && context.is_none() {
-        // never fall back to the user's profile
-        log::error!("cannot create the private session");
+        // never fall back to the user's profile (or a page without Tor)
+        log::error!("cannot create the {} session", if view.is_tor() { "Tor" } else { "private" });
         view.browser_closed();
         return;
     }
@@ -367,7 +518,7 @@ wrap_life_span_handler! {
             if let (Some(view), Some(size), Some(window_info), Some(client), Some(settings)) =
                 (self.view.upgrade(), crate::pip::window_size(&name), window_info, client, settings)
             {
-                let popup = WebView::new_popup(view.is_private());
+                let popup = WebView::new_popup(&view);
                 *window_info = self::window_info(&popup);
                 *client = Some(self::client(&popup));
                 settings.windowless_frame_rate = 60;
@@ -446,7 +597,7 @@ wrap_request_handler! {
         ) -> ::std::os::raw::c_int {
             let code = *cert_error.as_ref() as i32;
             let url = request_url.map(|u| u.to_string()).unwrap_or_default();
-            let private = self.view.upgrade().is_some_and(|v| v.is_private());
+            let private = self.view.upgrade().map_or(0, |v| v.session());
             match callback {
                 Some(callback) if crate::webview::certificate_allowed(private, &url, code) => {
                     log::warn!("continuing despite certificate error {code} for {url}");
@@ -501,7 +652,7 @@ wrap_request_handler! {
             if !method.eq_ignore_ascii_case("GET") {
                 return 0;
             }
-            match crate::https_first::upgrade(&url, view.is_private()) {
+            match crate::https_first::upgrade(&url, view.session()) {
                 Some(https) => {
                     view.set_https_upgrade(Some(url));
                     frame.load_url(Some(&https.as_str().into()));

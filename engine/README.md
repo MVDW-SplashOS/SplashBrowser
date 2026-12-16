@@ -36,6 +36,7 @@ by hand there), not by one run of the script.
 | patch | why |
 |---|---|
 | `extensions-{chromium,cef}.patch` | Windowless (Alloy) pages, which are in no tab strip, as Chrome tabs and windows to extensions. `cef/libcef/browser/alloy/splash_extension_host.{h,cc}` keeps the windows SplashBrowser reports. CEF talks to it in JSON through `cef_splash_set_handler`/`cef_splash_post`/`cef_splash_query` (SplashBrowser finds them with dlsym: `splash-engine/src/extension_tabs.rs`, `splash-ui/src/extension_host.rs`). It powers `chrome.windows` and tab events, `tabs.query`, index and window ids, `tabs.create`/`remove`/`update`, `captureVisibleTab`, `detectLanguage`, `openOptionsPage`, `action.openPopup`, live button state (`action_state`), `contextMenus` items (`context_menu`), `commands` shortcuts, `permissions.request` prompts and `sidePanel` |
+| `tor-socks-chromium.patch` | Tor windows: a SOCKS5 connection to one loopback port (feature `SplashSocksSiteCredentials:port/N`, set by `splash-engine/src/tor.rs`) offers username/password login (RFC 1929), with the request's top-frame site as the username. Tor's `IsolateSOCKSAuth` then gives each site its own circuit, as in Brave and Tor Browser. Other SOCKS proxies see the usual greeting |
 
 ## Tools
 

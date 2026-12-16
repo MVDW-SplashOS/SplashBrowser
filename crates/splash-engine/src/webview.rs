@@ -100,6 +100,8 @@ mod imp {
         pub(super) browser: RefCell<Option<cef::Browser>>,
         /// Pages in the in-memory private session (set before the browser starts).
         pub(super) private: Cell<bool>,
+        /// Pages in the Tor session (also private; set before the browser starts).
+        pub(super) tor: Cell<bool>,
         pub(super) context_menu: RefCell<Option<ContextMenu>>,
         pub(super) creating: Cell<bool>,
         pub(super) pending_uri: RefCell<Option<String>>,
@@ -245,16 +247,16 @@ thread_local! {
 }
 
 /// Certificate errors the user chose to ignore, until the browser closes:
-/// (private, host, error code).
-static CERT_EXCEPTIONS: std::sync::Mutex<Vec<(bool, String, i32)>> = std::sync::Mutex::new(Vec::new());
+/// (session, host, error code); see [`WebView::session`].
+static CERT_EXCEPTIONS: std::sync::Mutex<Vec<(u8, String, i32)>> = std::sync::Mutex::new(Vec::new());
 
 fn host_of(uri: &str) -> Option<String> {
     glib::Uri::parse(uri, glib::UriFlags::NONE).ok()?.host().map(|h| h.to_lowercase())
 }
 
-pub(crate) fn certificate_allowed(private: bool, uri: &str, code: i32) -> bool {
+pub(crate) fn certificate_allowed(session: u8, uri: &str, code: i32) -> bool {
     let Some(host) = host_of(uri) else { return false };
-    CERT_EXCEPTIONS.lock().is_ok_and(|e| e.iter().any(|(p, h, c)| *p == private && *h == host && *c == code))
+    CERT_EXCEPTIONS.lock().is_ok_and(|e| e.iter().any(|(p, h, c)| *p == session && *h == host && *c == code))
 }
 
 /// Whether `code` is a certificate error (net_error_list.h: -200 to -299).
@@ -282,6 +284,27 @@ impl WebView {
 
     pub fn is_private(&self) -> bool {
         self.imp().private.get()
+    }
+
+    /// A page in the Tor session: private, and loaded through Tor (see
+    /// [`crate::end_tor_session`]). It loads once Tor is connected.
+    pub fn new_tor() -> Self {
+        let view = Self::new_private();
+        view.imp().tor.set(true);
+        view
+    }
+
+    pub fn is_tor(&self) -> bool {
+        self.imp().tor.get()
+    }
+
+    /// Which session the page is in (keys of per-session exceptions).
+    pub(crate) fn session(&self) -> u8 {
+        match (self.is_private(), self.is_tor()) {
+            (_, true) => 2,
+            (true, false) => 1,
+            _ => 0,
+        }
     }
 
     /// What the last right-click hit (taken once, in the `context-menu` handler).
@@ -574,9 +597,10 @@ impl WebView {
     }
 
     /// A popup for Picture-in-Picture (its browser comes from the opener).
-    pub(crate) fn new_popup(private: bool) -> Self {
+    pub(crate) fn new_popup(opener: &Self) -> Self {
         let view = Self::new();
-        view.imp().private.set(private);
+        view.imp().private.set(opener.is_private());
+        view.imp().tor.set(opener.is_tor());
         view.imp().creating.set(true);
         view
     }
@@ -596,14 +620,14 @@ impl WebView {
     /// Whether the user continued past a certificate error on this site.
     pub fn has_certificate_exception(&self) -> bool {
         let Some(host) = host_of(&self.uri()) else { return false };
-        let private = self.is_private();
+        let private = self.session();
         CERT_EXCEPTIONS.lock().is_ok_and(|e| e.iter().any(|(p, h, _)| *p == private && *h == host))
     }
 
     /// Forgets this site's certificate exceptions (the page is reloaded).
     pub fn revoke_certificate_exception(&self) {
         let Some(host) = host_of(&self.uri()) else { return };
-        let private = self.is_private();
+        let private = self.session();
         if let Ok(mut e) = CERT_EXCEPTIONS.lock() {
             e.retain(|(p, h, _)| !(*p == private && *h == host));
         }
@@ -642,7 +666,7 @@ impl WebView {
     pub fn continue_over_http(&self) {
         let uri = self.load_error_uri();
         if self.load_error() == crate::HTTPS_UNAVAILABLE {
-            crate::https_first::allow(&uri, self.is_private());
+            crate::https_first::allow(&uri, self.session());
             self.load_uri(&uri);
         }
     }
@@ -654,7 +678,7 @@ impl WebView {
         let uri = self.load_error_uri();
         let Some(host) = host_of(&uri).filter(|_| is_certificate_error(code)) else { return };
         if let Ok(mut e) = CERT_EXCEPTIONS.lock() {
-            e.push((self.is_private(), host, code));
+            e.push((self.session(), host, code));
         }
         self.load_uri(&uri);
     }
@@ -736,11 +760,16 @@ impl WebView {
             return;
         }
         let weak = self.downgrade();
-        crate::runtime::when_ready(move || {
+        let create = move || {
             if let Some(view) = weak.upgrade() {
                 let uri = view.imp().pending_uri.take().unwrap_or_else(|| "about:blank".into());
                 crate::client::create_browser(&view, &uri);
             }
+        };
+        let tor = self.is_tor();
+        crate::runtime::when_ready(move || {
+            // a Tor page never starts before Tor can carry it
+            if tor { crate::tor::when_connected(create) } else { create() }
         });
     }
 

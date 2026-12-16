@@ -13,7 +13,7 @@ has bookmarks with site icons and folders (`Ctrl+D`, a bookmarks bar with
 the eight most visited sites (right-click a tile to remove it), tab icons, a speaker on
 tabs playing sound (click it to mute), video fullscreen, the mouse's
 back/forward buttons, middle click for a background tab, private
-windows (`Ctrl+Shift+N`), copy and paste with the desktop clipboard, a
+windows (`Ctrl+Shift+N`), Tor windows (`Alt+Shift+N`, below), copy and paste with the desktop clipboard, a
 right-click menu, tab groups (right-click a tab; click a group's chip to
 collapse it), and Chrome extensions from the Chrome Web Store. No history
 yet.
@@ -53,6 +53,23 @@ Chrome:
   or on a button click with `openPanelOnActionClick`. A panel opened for one
   tab shows only with that tab.
 - **Extensions page.** `chrome://extensions` opens Menu → Extensions.
+
+### Tor windows
+
+As Brave's Private Windows with Tor: Menu → New Tor Window (`Alt+Shift+N`),
+or "Open Link in Tor Window", opens a private window whose pages go through
+Tor. The browser starts `tor` itself (from PATH; `SPLASH_TOR` names another)
+when the first Tor page needs it. Its state stays in
+`$XDG_CACHE_HOME/splash-browser/tor` for faster starts, and it stops when the
+last Tor window closes. The blank tab shows the connection's progress, and
+pages wait for it. The Tor session is in memory, apart from the private one,
+behind tor's SOCKS5 port with remote DNS. WebRTC may only use the proxy,
+network prediction is off, and HTTPS-First is always on, except for `.onion`
+sites. SplashOS's CEF build (`engine/patches/splash/tor-socks-chromium.patch`)
+sends each request's top-frame site as SOCKS credentials to that one port, so
+Tor gives every site its own circuit, as Tor Browser and Brave do.
+Menu → New Tor Circuits gets new ones and reloads the page. As in Brave, this
+is not Tor Browser's fingerprinting protection, and the page says so.
 
 History (Ctrl+H) keeps the pages visited outside private windows, with a
 search and Clear History (last hour, last day, everything). The address bar

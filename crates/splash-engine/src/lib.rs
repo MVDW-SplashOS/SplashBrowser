@@ -37,10 +37,11 @@ mod runtime;
 mod security;
 mod selftest;
 mod store;
+mod tor;
 mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
-pub use client::end_private_session;
+pub use client::{end_private_session, end_tor_session, new_tor_circuits};
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
     set_download_observer, set_scheme_handler,
@@ -52,4 +53,5 @@ pub use runtime::{Config, Runtime, run_subprocess};
 pub use security::{Certificate, Security};
 pub use selftest::run as selftest_dmabuf;
 pub use store::{StoreReply, StoreRequest, set_store_handler};
+pub use tor::{TorStatus, connect_tor_status, disconnect_tor_status, start as retry_tor, tor_status};
 pub use webview::WebView;
