@@ -30,7 +30,7 @@ fn main() -> ExitCode {
     if let Some(code) = splash_engine::run_subprocess() {
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn,splash=info")).init();
+    init_logging();
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest-dmabuf") {
@@ -417,4 +417,66 @@ fn engine_config() -> splash_engine::Config {
         }
     };
     config
+}
+
+/// Logs to stderr, and copies everything written to stderr (ours, GTK's,
+/// CEF's subprocesses') to $XDG_STATE_HOME/splash-browser/splash-browser.log
+/// (the run before is kept as .old), so a problem can be looked at after
+/// the fact. Rust panics are logged too.
+fn init_logging() {
+    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
+        "warn,splash_browser=info,splash_ui=info,splash_engine=info,splash_extensions=info,splash_adblock=info",
+    ))
+    .init();
+    if let Some(file) = log_file() {
+        tee_stderr(file);
+    }
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        log::error!("panic: {info}");
+        default_hook(info);
+    }));
+}
+
+fn log_file() -> Option<std::fs::File> {
+    let dir = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?
+        .join("splash-browser");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("splash-browser.log");
+    let _ = std::fs::rename(&path, dir.join("splash-browser.log.old"));
+    std::fs::File::create(path).ok()
+}
+
+/// Points fd 2 at a pipe whose reader writes to the real stderr and `file`.
+fn tee_stderr(mut file: std::fs::File) {
+    use std::io::{Read, Write};
+    use std::os::fd::FromRawFd;
+    let mut fds = [0; 2];
+    // SAFETY: plain fd juggling; on failure stderr is left as it was.
+    unsafe {
+        if libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) != 0 {
+            return;
+        }
+        let saved = libc::fcntl(2, libc::F_DUPFD_CLOEXEC, 3);
+        if saved < 0 || libc::dup2(fds[1], 2) < 0 {
+            libc::close(fds[0]);
+            libc::close(fds[1]);
+            return;
+        }
+        libc::close(fds[1]);
+        let mut reader = std::fs::File::from_raw_fd(fds[0]);
+        let mut terminal = std::fs::File::from_raw_fd(saved);
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                let _ = terminal.write_all(&buf[..n]);
+                let _ = file.write_all(&buf[..n]);
+            }
+        });
+    }
 }

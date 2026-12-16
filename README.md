@@ -193,7 +193,7 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 | `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |
 | `SPLASH_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
 | `SPLASH_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL |
-| `RUST_LOG` | logging, e.g. `splash=debug` |
+| `RUST_LOG` | logging, e.g. `splash_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/splash-browser/splash-browser.log` (the run before as `.old`) |
 
 `splash-browser --selftest-dmabuf` checks the GPU frame path without CEF.
 

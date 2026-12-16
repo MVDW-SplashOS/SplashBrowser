@@ -15,4 +15,5 @@ splash-ui.workspace = true
 splash-adblock.workspace = true
 log.workspace = true
 env_logger.workspace = true
+libc.workspace = true
 ureq.workspace = true

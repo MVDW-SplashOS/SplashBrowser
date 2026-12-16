@@ -714,8 +714,28 @@ impl Inner {
         });
         let private = self.private;
         self.tab_view.connect_create_window(move |_| {
+            log::info!("tab dragged out: opening a window (private: {private})");
             let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
-            factory(private)
+            let view = factory(private);
+            log::info!("tab dragged out: window {}", if view.is_some() { "opened" } else { "NOT opened" });
+            view
+        });
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_page_detached(move |view, _, _| {
+            if let Some(this) = this.upgrade() {
+                log::info!(
+                    "{}: page detached, {} left in view, {} tabs",
+                    this.log_name(),
+                    view.n_pages(),
+                    this.tabs.borrow().len()
+                );
+            }
+        });
+        let this = Rc::downgrade(self);
+        self.window.connect_destroy(move |_| {
+            if let Some(this) = this.upgrade() {
+                log::info!("{}: window destroyed ({} tabs)", this.log_name(), this.tabs.borrow().len());
+            }
         });
         let r = report.clone();
         self.tab_view.connect_page_detached(move |_, _, _| r());
@@ -786,6 +806,7 @@ impl Inner {
     /// left without tabs closes.
     fn adopt(self: &Rc<Self>, page: &adw::TabPage) {
         if self.tabs.borrow().iter().any(|t| &t.page == page) {
+            log::info!("{}: own page attached again", self.log_name());
             return;
         }
         let source = ALL_WINDOWS.with_borrow(|l| {
@@ -793,7 +814,11 @@ impl Inner {
                 .filter_map(Weak::upgrade)
                 .find(|w| !Rc::ptr_eq(w, self) && w.tabs.borrow().iter().any(|t| &t.page == page))
         });
-        let Some(source) = source else { return };
+        let Some(source) = source else {
+            log::debug!("{}: new page (not from another window)", self.log_name());
+            return;
+        };
+        log::info!("{}: tab arrives from {}", self.log_name(), source.log_name());
         if source.private != self.private {
             // private pages live in their own session: send it back
             let (page, here, back) = (page.clone(), self.tab_view.clone(), source.tab_view.clone());
@@ -816,6 +841,7 @@ impl Inner {
         self.sync_header_if(&view);
         self.report_to_extensions();
         if source.tabs.borrow().is_empty() {
+            log::info!("{}: its last tab left, closing it", source.log_name());
             // its last tab left: the window goes (after the drop finished)
             let window = source.window.clone();
             glib::idle_add_local_once(move || window.destroy());
@@ -824,6 +850,15 @@ impl Inner {
                 source.groups_changed();
             }
             source.report_to_extensions();
+        }
+    }
+
+    /// For logs: the window's extension key, or its address.
+    fn log_name(&self) -> String {
+        if self.ext_key.is_empty() {
+            format!("window@{:p}", self as *const Self)
+        } else {
+            format!("window {}", self.ext_key)
         }
     }
 
@@ -1163,6 +1198,7 @@ impl Inner {
         }
         // Closing the last tab closes the window, as in other browsers.
         if self.tabs.borrow().is_empty() {
+            log::info!("{}: last tab closed, closing the window", self.log_name());
             self.window.destroy();
             return;
         }
