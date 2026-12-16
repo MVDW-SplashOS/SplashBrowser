@@ -113,6 +113,8 @@ pub(crate) struct Inner {
     reordering: Cell<bool>,
     /// A tab of ours is being dragged (its page is detached meanwhile).
     dragging: Cell<bool>,
+    /// Our own tab drag, held until it ends (GDK doesn't hold it).
+    tab_drag: RefCell<Option<gtk::gdk::Drag>>,
     /// Views in their Picture-in-Picture window.
     pips: RefCell<Vec<(WebView, gtk::Window)>>,
     prefs: Prefs,
@@ -281,6 +283,7 @@ impl BrowserWindow {
             menu_page: RefCell::new(None),
             reordering: Cell::new(false),
             dragging: Cell::new(false),
+            tab_drag: RefCell::default(),
             pips: RefCell::new(Vec::new()),
             prefs: prefs.clone(),
             private,
@@ -364,6 +367,7 @@ pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
          .private-label { font-weight: bold; padding: 0 10px; }
+         .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
          tabbar tab { min-width: 200px; }",
     );
@@ -372,6 +376,7 @@ pub fn style_private_windows() {
 
 impl Inner {
     fn connect(self: &Rc<Self>, app: &adw::Application) {
+        self.connect_tab_drag();
         let w = &self.window;
         let this = Rc::downgrade(self);
         let with = move |f: fn(&Rc<Inner>)| {
@@ -897,6 +902,173 @@ impl Inner {
         }
     }
 
+    /// Dragging tabs between windows. libadwaita reorders tabs within the
+    /// bar, but its drag out of the bar misbehaves on KWin: the press it
+    /// gives up moves the window (AdwToolbarView makes the bar a window
+    /// handle), the data it offers (application/x-rootwindow-drop) is taken
+    /// by file managers as a file to save, and a window's only tab can't
+    /// leave. So once a tab leaves the bar, we take the press (which stops
+    /// libadwaita and the window handle) and run our own drag, offering
+    /// only a type of our own: our windows take it, other apps see nothing.
+    fn connect_tab_drag(self: &Rc<Self>) {
+        let gesture = gtk::GestureDrag::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let pressed: Rc<RefCell<Option<adw::TabPage>>> = Rc::default();
+        let p = pressed.clone();
+        let bar = self.tab_bar.clone();
+        gesture.connect_drag_begin(move |_, x, y| {
+            // the tab under the press (AdwTab is private, but has a "page")
+            let mut widget = bar.pick(x, y, gtk::PickFlags::DEFAULT);
+            let mut page = None;
+            while let Some(w) = widget {
+                if w.type_().name() == "AdwTab" {
+                    page = w.property::<Option<adw::TabPage>>("page");
+                    break;
+                }
+                if w == *bar.upcast_ref::<gtk::Widget>() {
+                    break;
+                }
+                widget = w.parent();
+            }
+            *p.borrow_mut() = page;
+        });
+        let this = Rc::downgrade(self);
+        gesture.connect_drag_update(move |g, dx, dy| {
+            let Some(this) = this.upgrade() else { return };
+            let Some(page) = pressed.borrow().clone() else { return };
+            let Some((sx, sy)) = g.start_point() else { return };
+            let bar = &this.tab_bar;
+            let t = bar.settings().gtk_dnd_drag_threshold() as f64;
+            let (x, y) = (sx + dx, sy + dy);
+            let left = if this.tab_view.n_pages() > 1 {
+                // libadwaita's drag-out starts 4 thresholds out: before that
+                x < -t || y < -t || x > bar.width() as f64 + t || y > bar.height() as f64 + t
+            } else {
+                // the only tab: libadwaita does nothing with it
+                dx.abs() > t || dy.abs() > t
+            };
+            if !left || page.is_pinned() || this.tab_view.page_position(&page) < 0 {
+                return;
+            }
+            pressed.replace(None);
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let device = g.device();
+            if let Some(device) = device {
+                this.begin_tab_drag(&page, &device, sx, sy);
+            }
+        });
+        self.tab_bar.add_controller(gesture);
+
+        // a window's tab strip takes a tab, where it is let go
+        let target = gtk::DropTarget::new(DraggedTab::static_type(), gtk::gdk::DragAction::MOVE);
+        let this = Rc::downgrade(self);
+        target.connect_drop(move |_, value, x, y| {
+            let Some(this) = this.upgrade() else { return false };
+            log::debug!("{}: a tab dropped at {x:.0},{y:.0}", this.log_name());
+            let Some(page) = value.get::<DraggedTab>().ok().and_then(|t| t.page()) else { return false };
+            let source = ALL_WINDOWS
+                .with_borrow(|l| l.iter().filter_map(Weak::upgrade).find(|w| w.tab_view.page_position(&page) >= 0));
+            let Some(source) = source else { return false };
+            if Rc::ptr_eq(&source, &this) {
+                let (to, from) = (this.drop_position(x), this.tab_view.page_position(&page));
+                this.tab_view.reorder_page(&page, if to > from { to - 1 } else { to });
+                return true;
+            }
+            if source.private != this.private {
+                return false;
+            }
+            log::info!("{}: tab dropped here from {}", this.log_name(), source.log_name());
+            let position = this.drop_position(x);
+            source.reordering.set(true);
+            source.tab_view.transfer_page(&page, &this.tab_view, position);
+            source.reordering.set(false);
+            this.tab_view.set_selected_page(&page);
+            this.window.present();
+            true
+        });
+        if let Some(strip) = self.tab_bar.parent() {
+            strip.add_controller(target);
+        }
+    }
+
+    /// Where a tab dropped at `x` (in the tab strip) goes: after the tabs
+    /// whose middle is left of it.
+    fn drop_position(&self, x: f64) -> i32 {
+        let Some(strip) = self.tab_bar.parent() else { return self.tab_view.n_pages() };
+        let mut tabs = Vec::new();
+        let mut stack = vec![self.tab_bar.clone().upcast::<gtk::Widget>()];
+        while let Some(w) = stack.pop() {
+            if w.type_().name() == "AdwTab" {
+                tabs.push(w);
+                continue;
+            }
+            let mut child = w.first_child();
+            while let Some(c) = child {
+                child = c.next_sibling();
+                stack.push(c);
+            }
+        }
+        tabs.iter()
+            .filter(|t| t.is_mapped())
+            .filter_map(|t| {
+                let page = t.property::<Option<adw::TabPage>>("page")?;
+                let bounds = t.compute_bounds(&strip)?;
+                (((bounds.x() + bounds.width() / 2.0) as f64) < x).then(|| self.tab_view.page_position(&page))
+            })
+            .max()
+            .map_or(0, |p| p + 1)
+    }
+
+    fn begin_tab_drag(self: &Rc<Self>, page: &adw::TabPage, device: &gtk::gdk::Device, x: f64, y: f64) {
+        let Some(surface) = self.window.surface() else { return };
+        // bar coordinates to the surface's
+        let Some(point) = self.tab_bar.compute_point(&self.window, &gtk::graphene::Point::new(x as f32, y as f32))
+        else {
+            return;
+        };
+        let (ox, oy) = self.window.surface_transform();
+        let (sx, sy) = (point.x() as f64 + ox, point.y() as f64 + oy);
+        let content = gtk::gdk::ContentProvider::for_value(&DraggedTab::new(page).to_value());
+        let Some(drag) = gtk::gdk::Drag::begin(&surface, device, &content, gtk::gdk::DragAction::MOVE, sx, sy) else {
+            return;
+        };
+        log::info!("{}: tab drag begins", self.log_name());
+        let icon = gtk::Label::builder()
+            .label(page.title().as_str())
+            .max_width_chars(30)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .css_classes(["tab-drag-icon"])
+            .build();
+        if let Ok(drag_icon) = gtk::DragIcon::for_drag(&drag).downcast::<gtk::DragIcon>() {
+            drag_icon.set_child(Some(&icon));
+        }
+        drag.set_hotspot(20, 16);
+        let (this, page) = (Rc::downgrade(self), page.clone());
+        let ended = Rc::downgrade(self);
+        drag.connect_drop_performed(|d| log::info!("tab drop performed ({:?})", d.selected_action()));
+        drag.connect_dnd_finished(move |_| {
+            if let Some(this) = ended.upgrade() {
+                log::info!("{}: tab drag dropped", this.log_name());
+                this.tab_drag.replace(None);
+            }
+        });
+        self.tab_drag.replace(Some(drag.clone()));
+        drag.connect_cancel(move |_, reason| {
+            let Some(this) = this.upgrade() else { return };
+            log::info!("{}: tab drag cancelled ({reason:?})", this.log_name());
+            this.tab_drag.replace(None);
+            // let go anywhere but on a tab strip (compositors cancel a drop
+            // nothing takes; KWin with varying reasons): its own window,
+            // unless it has that already
+            if this.tab_view.page_position(&page) >= 0 && this.tab_view.n_pages() > 1 {
+                if let Some(view) = this.open_window_for_tab() {
+                    this.reordering.set(true);
+                    this.tab_view.transfer_page(&page, &view, 0);
+                    this.reordering.set(false);
+                }
+            }
+        });
+    }
+
     /// A dragged tab came back. Some compositors (KWin) report a drop on
     /// nothing as a cancelled drag, and libadwaita then puts the tab back
     /// instead of asking for a new window. If the pointer is over none of
@@ -924,7 +1096,9 @@ impl Inner {
                 return;
             }
             if let Some(view) = this.open_window_for_tab() {
+                this.reordering.set(true);
                 this.tab_view.transfer_page(&page, &view, 0);
+                this.reordering.set(false);
             }
         });
     }
@@ -1976,4 +2150,43 @@ fn pip_size(width: i32, height: i32) -> (i32, i32) {
     let w = 480.0_f64;
     let h = (w * height / width).clamp(140.0, 640.0);
     (w as i32, h as i32)
+}
+
+/// What a tab drag carries: a type of our own, so only our windows take it.
+mod dragged_tab {
+    use std::cell::RefCell;
+
+    use gtk::glib;
+    use gtk::glib::subclass::prelude::*;
+
+    #[derive(Default)]
+    pub struct DraggedTab {
+        pub page: RefCell<Option<adw::TabPage>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for DraggedTab {
+        const NAME: &'static str = "SplashDraggedTab";
+        type Type = super::DraggedTab;
+    }
+
+    impl ObjectImpl for DraggedTab {}
+}
+
+glib::wrapper! {
+    pub struct DraggedTab(ObjectSubclass<dragged_tab::DraggedTab>);
+}
+
+use gtk::glib::subclass::prelude::ObjectSubclassIsExt;
+
+impl DraggedTab {
+    fn new(page: &adw::TabPage) -> Self {
+        let tab: Self = glib::Object::new();
+        tab.imp().page.replace(Some(page.clone()));
+        tab
+    }
+
+    fn page(&self) -> Option<adw::TabPage> {
+        self.imp().page.borrow().clone()
+    }
 }
