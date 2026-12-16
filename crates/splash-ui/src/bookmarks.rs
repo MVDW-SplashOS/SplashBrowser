@@ -463,8 +463,15 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
     let fill = Rc::new(fill);
     let f = fill.clone();
     store().connect_changed(move || f());
-    // a site's icon arriving later
-    favicons::connect_changed(move || fill());
+    // a site's icon arriving later: only the icons change, the buttons stay
+    // (rebuilding them replaced the one under the pointer; KWin then sent
+    // the next click nowhere)
+    let r = row.downgrade();
+    favicons::connect_changed(move || {
+        if let Some(row) = r.upgrade() {
+            refresh_icons(row.upcast_ref());
+        }
+    });
     // right click on the bar itself: a new folder
     let click = gtk::GestureClick::builder().button(3).build();
     click.connect_pressed(|g, _, _, _| {
@@ -476,6 +483,27 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
     });
     scroller.add_controller(click);
     scroller.upcast()
+}
+
+/// Sets the site icon of every bookmark button in `widget` (folders'
+/// popovers too) to the one known now.
+fn refresh_icons(widget: &gtk::Widget) {
+    if let Some(button) = widget.downcast_ref::<gtk::Button>()
+        && button.has_css_class("bookmark")
+        && let (Some(url), Some(image)) =
+            (button.tooltip_text(), button.child().and_then(|c| c.first_child()).and_downcast::<gtk::Image>())
+    {
+        match favicons::get(&url) {
+            Some(t) => image.set_paintable(Some(&t)),
+            None => image.set_icon_name(Some("web-browser-symbolic")),
+        }
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        refresh_icons(&c);
+        child = c.next_sibling();
+    }
 }
 
 fn icon_label(icon: &gtk::Image, text: &str) -> gtk::Box {
@@ -576,7 +604,7 @@ fn bar_button(b: &Bookmark, open: Open, private: bool) -> gtk::Button {
     let button = gtk::Button::builder()
         .child(&icon_label(&favicons::image(&b.url), &b.title))
         .tooltip_text(&b.url)
-        .css_classes(["flat"])
+        .css_classes(["flat", "bookmark"])
         .build();
     let (o, url) = (open.clone(), b.url.clone());
     button.connect_clicked(move |_| o(&url, Target::Here));
