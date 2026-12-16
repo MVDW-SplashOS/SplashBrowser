@@ -61,8 +61,8 @@ struct Tab {
     owner: Owner,
 }
 
-/// Opens an empty window (private or not); its tab view.
-type WindowFactory = Rc<dyn Fn(bool) -> Option<adw::TabView>>;
+/// Opens an empty window (private or not, at a size); its tab view.
+type WindowFactory = Rc<dyn Fn(bool, Option<(i32, i32)>) -> Option<adw::TabView>>;
 
 thread_local! {
     /// Every browser window, to find where a dragged tab came from.
@@ -72,7 +72,7 @@ thread_local! {
 }
 
 /// How to open an empty browser window (the app owns its windows).
-pub fn set_empty_window_factory(f: impl Fn(bool) -> Option<adw::TabView> + 'static) {
+pub fn set_empty_window_factory(f: impl Fn(bool, Option<(i32, i32)>) -> Option<adw::TabView> + 'static) {
     EMPTY_WINDOW.with_borrow_mut(|e| *e = Some(Rc::new(f)));
 }
 
@@ -715,11 +715,11 @@ impl Inner {
                 this.adopt(page);
             }
         });
-        let private = self.private;
+        let this = Rc::downgrade(self);
         self.tab_view.connect_create_window(move |_| {
-            log::info!("tab dragged out: opening a window (private: {private})");
-            let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
-            let view = factory(private);
+            let this = this.upgrade()?;
+            log::info!("tab dragged out: opening a window (private: {})", this.private);
+            let view = this.open_window_for_tab();
             log::info!("tab dragged out: window {}", if view.is_some() { "opened" } else { "NOT opened" });
             view
         });
@@ -893,11 +893,21 @@ impl Inner {
             if over_ours {
                 return;
             }
-            let Some(factory) = EMPTY_WINDOW.with_borrow(Clone::clone) else { return };
-            if let Some(view) = factory(this.private) {
+            if let Some(view) = this.open_window_for_tab() {
                 this.tab_view.transfer_page(&page, &view, 0);
             }
         });
+    }
+
+    /// An empty window for a tab dragged out of this one. Smaller than
+    /// this window: Wayland doesn't let us place it, and a compositor that
+    /// centers new windows (KWin's default) would otherwise put it exactly
+    /// over this one, which then seems gone.
+    fn open_window_for_tab(&self) -> Option<adw::TabView> {
+        let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
+        let (w, h) = (self.window.width(), self.window.height());
+        let size = (w > 0 && h > 0).then(|| ((w * 3 / 4).max(480), (h * 3 / 4).max(360)));
+        factory(self.private, size)
     }
 
     /// For logs: the window's extension key, or its address.

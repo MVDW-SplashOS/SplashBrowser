@@ -164,9 +164,9 @@ fn main() -> ExitCode {
     // A tab dragged out of a window gets a window of its own.
     let p = prefs.clone();
     let a = app.downgrade();
-    splash_ui::set_empty_window_factory(move |private| {
+    splash_ui::set_empty_window_factory(move |private, size| {
         let app = a.upgrade()?;
-        Some(open_window_with(&app, &p, Vec::new(), private).1)
+        Some(open_window_with(&app, &p, Vec::new(), private, size).1)
     });
 
     // Extensions open tabs and windows (SplashOS's CEF).
@@ -240,13 +240,22 @@ thread_local! {
 
 /// Returns the window's extension key (empty for private windows).
 fn open_window(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, private: bool) -> String {
-    open_window_with(app, prefs, uris, private).0
+    open_window_with(app, prefs, uris, private, None).0
 }
 
 /// Opens a window with `uris` (none: empty, for a dragged tab); its
 /// extension key and tab view.
-fn open_window_with(app: &adw::Application, prefs: &Prefs, uris: Vec<String>, private: bool) -> (String, adw::TabView) {
+fn open_window_with(
+    app: &adw::Application,
+    prefs: &Prefs,
+    uris: Vec<String>,
+    private: bool,
+    size: Option<(i32, i32)>,
+) -> (String, adw::TabView) {
     let browser = BrowserWindow::new(app, prefs, private);
+    if let Some((w, h)) = size {
+        browser.window.set_default_size(w, h);
+    }
     let key = browser.extension_key();
     let tab_view = browser.tab_view();
     for (i, uri) in uris.iter().enumerate() {
