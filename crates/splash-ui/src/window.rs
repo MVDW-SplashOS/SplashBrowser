@@ -2,7 +2,7 @@
 //!
 //!   AdwApplicationWindow
 //!     AdwToolbarView
-//!       GtkWindowHandle  AdwTabBar (tabs) [new tab] (space)  [window buttons]
+//!       GtkBox  AdwTabBar (tabs) [new tab] GtkWindowHandle((space) [window buttons])
 //!       GtkBox        [back] [forward] [reload]  (address)  [menu]
 //!       AdwTabView    one splash_engine::WebView per page
 //!
@@ -186,16 +186,22 @@ impl BrowserWindow {
             .expand_tabs(false)
             .build();
         // The title bar is the tab strip, from the left edge to the window
-        // buttons (an AdwHeaderBar would center it as a title).
+        // buttons (an AdwHeaderBar would center it as a title). The tabs are
+        // not in a GtkWindowHandle: when a tab is dragged out, libadwaita
+        // lets go of the press, the handle would take it over and ask the
+        // compositor to move the window, and KWin does, so the window ran
+        // off with the pointer. Only the free space moves the window.
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        strip.append(&gtk::WindowControls::new(gtk::PackType::Start));
+        let start = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        start.append(&gtk::WindowControls::new(gtk::PackType::Start));
+        strip.append(&gtk::WindowHandle::builder().child(&start).build());
         if private {
             let label = gtk::Label::builder()
                 .label("Private")
                 .tooltip_text("Pages in this window leave no history, cookies or site data behind")
                 .css_classes(["private-label"])
                 .build();
-            strip.append(&label);
+            start.append(&label);
         }
         // The new-tab button follows the last tab (the tab bar takes only
         // the room its tabs need, and scrolls when they don't fit); the rest
@@ -207,15 +213,19 @@ impl BrowserWindow {
             .ellipsize(gtk::pango::EllipsizeMode::End)
             .css_classes(["heading"])
             .build();
-        strip.append(&popup_title);
+        let popup_handle = gtk::WindowHandle::builder().child(&popup_title).hexpand(true).build();
+        popup_title.bind_property("visible", &popup_handle, "visible").sync_create().build();
+        strip.append(&popup_handle);
         strip.append(&tab_bar);
         new_tab.set_valign(gtk::Align::Center);
         strip.append(&new_tab);
-        strip.append(&gtk::Box::builder().hexpand(true).build());
+        let end = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        end.append(&gtk::Box::builder().hexpand(true).build());
         let end_controls = gtk::WindowControls::new(gtk::PackType::End);
         end_controls.set_margin_end(6);
-        strip.append(&end_controls);
-        let header = gtk::WindowHandle::builder().child(&strip).build();
+        end.append(&end_controls);
+        strip.append(&gtk::WindowHandle::builder().child(&end).hexpand(true).build());
+        let header = strip;
         let toolbar = adw::ToolbarView::new();
         toolbar.add_top_bar(&header);
         toolbar.add_top_bar(&nav);
