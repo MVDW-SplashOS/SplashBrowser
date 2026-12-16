@@ -1174,10 +1174,19 @@ impl Inner {
                 v.load_uri(&address::search(words, &prefs.search_template()));
             }
         });
-        let page = self.tab_view.append(&crate::error_page::wrap(&view, search));
+        let wrapped = crate::error_page::wrap(&view, search);
+        let page = self.tab_view.append(&wrapped);
         page.set_title(NEW_TAB_TITLE);
         // the window the tab is in now: tabs move between windows (dragged)
         let owner: Owner = Rc::new(RefCell::new(Rc::downgrade(self)));
+        // over a blank tab: the most visited sites
+        let o = owner.clone();
+        let open_new_tab: Rc<dyn Fn(&str)> = Rc::new(move |url| {
+            if let Some(w) = o.borrow().upgrade() {
+                w.add_tab(url, false);
+            }
+        });
+        crate::new_tab_page::attach(&wrapped, &view, self.private, open_new_tab);
         self.tabs.borrow_mut().push(Tab {
             id,
             page: page.clone(),

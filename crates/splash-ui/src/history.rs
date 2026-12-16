@@ -219,6 +219,14 @@ impl History {
         best.map(|(_, c)| format!("{typed}{}", &c[typed.len()..]))
     }
 
+    /// Tells the listeners to look again (history itself unchanged).
+    pub fn touch(&self) {
+        let listeners: Vec<_> = self.0.listeners.borrow().clone();
+        for f in listeners {
+            f();
+        }
+    }
+
     pub fn connect_changed(&self, f: impl Fn() + 'static) {
         self.0.listeners.borrow_mut().push(Rc::new(f));
     }
