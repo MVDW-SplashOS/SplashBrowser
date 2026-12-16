@@ -1059,12 +1059,13 @@ impl Inner {
             // let go anywhere but on a tab strip (compositors cancel a drop
             // nothing takes; KWin with varying reasons): its own window,
             // unless it has that already
-            if this.tab_view.page_position(&page) >= 0 && this.tab_view.n_pages() > 1 {
-                if let Some(view) = this.open_window_for_tab() {
-                    this.reordering.set(true);
-                    this.tab_view.transfer_page(&page, &view, 0);
-                    this.reordering.set(false);
-                }
+            if this.tab_view.page_position(&page) >= 0
+                && this.tab_view.n_pages() > 1
+                && let Some(view) = this.open_window_for_tab()
+            {
+                this.reordering.set(true);
+                this.tab_view.transfer_page(&page, &view, 0);
+                this.reordering.set(false);
             }
         });
     }
