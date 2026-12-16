@@ -192,15 +192,16 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 | `SPLASH_OZONE` | Chromium's Ozone platform, default `wayland` |
 | `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |
 | `SPLASH_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
-| `SPLASH_FRAMES=cpu` | CPU frames instead of dmabuf |
+| `SPLASH_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL |
 | `RUST_LOG` | logging, e.g. `splash=debug` |
 
 `splash-browser --selftest-dmabuf` checks the GPU frame path without CEF.
 
 ## Known gaps
 
-- dmabuf frames from CEF are unverified (the development VM has no GPU), so
-  CPU frames are used there. Test on real hardware.
+- dmabuf frames from CEF are unverified on a real GPU. With software GL
+  (llvmpipe, e.g. a VM's virtio GPU without 3D) pages came out black on that
+  path, so CPU frames are used there automatically. Test on real hardware.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
   The SplashOS CEF build (`engine/patches/splash`) makes up for that (see

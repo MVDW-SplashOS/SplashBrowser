@@ -942,16 +942,25 @@ impl WebView {
 
     // ---- setup -------------------------------------------------------------
 
-    /// SPLASH_FRAMES=cpu forces CPU frames. Otherwise CEF is asked for shared
-    /// textures; when its GPU process cannot share buffers it falls back to
+    /// SPLASH_FRAMES=cpu forces CPU frames, SPLASH_FRAMES=dmabuf shared
+    /// textures. Otherwise CEF is asked for shared textures when there is a
+    /// real GPU; when its GPU process cannot share buffers it falls back to
     /// OnPaint by itself, and both callbacks are handled.
     fn choose_frame_mode(&self) {
         let imp = self.imp();
-        if std::env::var("SPLASH_FRAMES").is_ok_and(|v| v == "cpu") {
+        let forced = std::env::var("SPLASH_FRAMES").unwrap_or_default();
+        if forced == "cpu" {
             imp.mode.set(FrameMode::Cpu);
             return;
         }
         match Blitter::new(&WidgetExt::display(self)) {
+            Ok(blitter) if forced != "dmabuf" && software_gl(&blitter.renderer) => {
+                // A GPU without 3D (virtio without virgl, no driver): CEF's
+                // GPU process renders in software into buffers that reach us
+                // empty (black pages), and sharing saves nothing anyway.
+                log::info!("software GL ({}): using CPU frames", blitter.renderer);
+                imp.mode.set(FrameMode::Cpu);
+            }
             Ok(blitter) => {
                 log::debug!("GL renderer for frame copies: {}", blitter.renderer);
                 imp.mode.set(FrameMode::Dmabuf);
@@ -1209,5 +1218,26 @@ impl WebView {
             }
         ));
         self.add_controller(focus);
+    }
+}
+
+/// GL renderers that run on the CPU (Mesa's llvmpipe/softpipe/swrast,
+/// Vulkan's lavapipe, Chromium's SwiftShader).
+fn software_gl(renderer: &str) -> bool {
+    let r = renderer.to_ascii_lowercase();
+    ["llvmpipe", "softpipe", "swrast", "lavapipe", "swiftshader"].iter().any(|s| r.contains(s))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::software_gl;
+
+    #[test]
+    fn software_renderers() {
+        assert!(software_gl("llvmpipe (LLVM 19.1.7, 256 bits)"));
+        assert!(software_gl("Google SwiftShader"));
+        assert!(!software_gl("AMD Radeon Graphics (radeonsi, renoir, LLVM 19.1.7, DRM 3.61, 6.12.0)"));
+        assert!(!software_gl("Mesa Intel(R) UHD Graphics 620 (KBL GT2)"));
+        assert!(!software_gl("virgl (AMD Radeon Graphics)"));
     }
 }

@@ -16,7 +16,8 @@
 //! runtime.shutdown();
 //! ```
 //!
-//! Debug knobs (environment): `SPLASH_FRAMES=cpu` (no dmabuf),
+//! Debug knobs (environment): `SPLASH_FRAMES=cpu` (no dmabuf), `=dmabuf`
+//! (dmabuf even with software GL),
 //! `SPLASH_BEGIN_FRAME=cef` (CEF times frames), `SPLASH_SYNC=flush`.
 
 mod adblock;
