@@ -989,6 +989,9 @@ impl Inner {
             source.tab_view.transfer_page(&page, &this.tab_view, position);
             source.reordering.set(false);
             this.tab_view.set_selected_page(&page);
+            // KWin focuses and raises the windows a drag passes over: the
+            // source back in front, and on it the window the tab went to
+            source.window.present();
             this.window.present();
             true
         });
@@ -1068,8 +1071,9 @@ impl Inner {
                     if ours { "on a window of ours" } else { "elsewhere" }
                 );
                 this.tab_drag.replace(None);
-                // another app took it (KDE's desktop takes anything)
+                // another app took it: as if let go on nothing
                 if !ours {
+                    this.window.present();
                     this.detach_dragged(&dropped);
                 }
             }
@@ -1082,6 +1086,9 @@ impl Inner {
             // let go anywhere but on a tab strip (compositors cancel a drop
             // nothing takes; KWin with varying reasons): its own window,
             // unless it has that already
+            // KWin raised what the drag passed over: the source back in
+            // front (a new window for the tab opens on top of it)
+            this.window.present();
             this.detach_dragged(&page);
         });
     }
@@ -1096,6 +1103,9 @@ impl Inner {
             self.reordering.set(true);
             self.tab_view.transfer_page(page, &view, 0);
             self.reordering.set(false);
+            if let Some(window) = view.root().and_downcast::<gtk::Window>() {
+                window.present();
+            }
         }
     }
 
