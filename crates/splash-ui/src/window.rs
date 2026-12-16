@@ -159,6 +159,8 @@ pub(crate) struct Inner {
     private: bool,
     /// Which session its pages are in.
     session: Session,
+    /// Tor windows: shows the site's Tor circuit.
+    circuit: Option<gtk::Button>,
     /// The window waits for every page to close before it goes away.
     closing: Cell<bool>,
 }
@@ -171,6 +173,13 @@ pub struct BrowserWindow {
 impl BrowserWindow {
     pub fn new(app: &adw::Application, prefs: &Prefs, session: Session) -> Self {
         let private = session.is_private();
+        // Tor windows: the site's Tor circuit, next to the padlock (as in
+        // Tor Browser)
+        let circuit = (session == Session::Tor).then(|| {
+            let button = ui::icon_button("network-vpn-symbolic", "Tor Circuit for This Site");
+            button.set_visible(false);
+            button
+        });
         let back = ui::icon_button("go-previous-symbolic", "Back");
         let forward = ui::icon_button("go-next-symbolic", "Forward");
         let reload = ui::icon_button("view-refresh-symbolic", "Reload");
@@ -189,7 +198,15 @@ impl BrowserWindow {
         nav.append(&back);
         nav.append(&forward);
         nav.append(&reload);
-        nav.append(&entry);
+        match &circuit {
+            Some(button) => {
+                let address = gtk::Box::builder().css_classes(["linked"]).hexpand(true).build();
+                address.append(button);
+                address.append(&entry);
+                nav.append(&address);
+            }
+            None => nav.append(&entry),
+        }
         let menu = gio::Menu::new();
         let windows = gio::Menu::new();
         windows.append(Some("New Window"), Some("app.new-window"));
@@ -198,6 +215,7 @@ impl BrowserWindow {
         menu.append_section(None, &windows);
         if session == Session::Tor {
             let tor = gio::Menu::new();
+            tor.append(Some("New Tor Circuit for This Site"), Some("win.new-site-circuit"));
             tor.append(Some("New Tor Circuits"), Some("win.new-tor-circuits"));
             menu.append_section(None, &tor);
         }
@@ -340,6 +358,7 @@ impl BrowserWindow {
             prefs: prefs.clone(),
             private,
             session,
+            circuit,
             closing: Cell::new(false),
         });
         inner.connect(app);
@@ -504,6 +523,21 @@ impl Inner {
         );
         // Tor windows: new circuits, then the page again over them
         if self.session == Session::Tor {
+            ui::action(app, w, "win", "new-site-circuit", &["<Control><Shift>l"], with(|s| s.new_site_circuit()));
+            if let Some(button) = &self.circuit {
+                let this = Rc::downgrade(self);
+                button.connect_clicked(move |button| {
+                    let Some(this) = this.upgrade() else { return };
+                    let Some(view) = this.current() else { return };
+                    let t = Rc::downgrade(&this);
+                    let new_circuit: Rc<dyn Fn()> = Rc::new(move || {
+                        if let Some(t) = t.upgrade() {
+                            t.new_site_circuit();
+                        }
+                    });
+                    crate::tor_page::show_circuit(button, &view, new_circuit);
+                });
+            }
             ui::action(
                 app,
                 w,
@@ -2247,8 +2281,25 @@ impl Inner {
         }
     }
 
+    /// Tor windows: a new circuit for the current page's site, then the
+    /// page again over it.
+    fn new_site_circuit(&self) {
+        let Some(view) = self.current() else { return };
+        let Some(host) = crate::tor_page::page_host(&view) else { return };
+        let v = view.downgrade();
+        splash_engine::new_tor_circuit_for_site(&host.clone(), move |had| {
+            log::info!("new Tor circuit for {host}: {}", if had { "yes" } else { "it had none" });
+            if let Some(v) = v.upgrade() {
+                v.reload();
+            }
+        });
+    }
+
     /// The padlock: shown for web pages, red when the connection isn't safe.
     fn sync_padlock(&self, view: &WebView) {
+        if let Some(button) = &self.circuit {
+            button.set_visible(crate::tor_page::page_host(view).is_some());
+        }
         let icon = site_info::icon(view.security());
         self.entry.set_primary_icon_name(icon.map(|(name, _, _)| name));
         self.entry.set_primary_icon_tooltip_text(icon.map(|(_, tip, _)| tip));

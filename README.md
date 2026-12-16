@@ -68,7 +68,13 @@ network prediction is off, and HTTPS-First is always on, except for `.onion`
 sites. SplashOS's CEF build (`engine/patches/splash/tor-socks-chromium.patch`)
 sends each request's top-frame site as SOCKS credentials to that one port, so
 Tor gives every site its own circuit, as Tor Browser and Brave do.
-Menu → New Tor Circuits gets new ones and reloads the page. As in Brave, this
+The button next to the padlock shows the page's Tor circuit, as in Tor
+Browser: guard, middle relay and exit with their countries (tor's GeoIP,
+iso-codes names) and addresses. With Conflux, Tor splits a site's traffic
+over two routes to one exit; the view shows the faster one. "New Circuit
+for This Site" (`Ctrl+Shift+L`, also in the menu) closes the site's
+circuits and reloads it. Menu → New Tor Circuits gets new ones for every
+site and reloads the page. As in Brave, this
 is not Tor Browser's fingerprinting protection, and the page says so.
 
 History (Ctrl+H) keeps the pages visited outside private windows, with a

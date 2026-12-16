@@ -157,6 +157,22 @@ pub fn new_tor_circuits(done: impl FnOnce(bool) + 'static) {
     });
 }
 
+/// A new Tor circuit for `host`'s site only (as Tor Browser): its circuits
+/// close, and with them the session's connections to it. `done` gets
+/// whether the site had one.
+pub fn new_tor_circuit_for_site(host: &str, done: impl FnOnce(bool) + 'static) {
+    crate::tor::close_site_circuits(host, move |had| {
+        let context = TOR.with_borrow(|t| match t {
+            TorContext::Ready(c) => Some(c.clone()),
+            _ => None,
+        });
+        let Some(context) = context else { return done(had) };
+        // pooled connections ran over the closed circuits
+        let done: Once = Rc::new(RefCell::new(Some(Box::new(move || done(had)))));
+        context.close_all_connections(Some(&mut ConnectionsClosed::new(done)));
+    });
+}
+
 type Once = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
 
 wrap_completion_callback! {

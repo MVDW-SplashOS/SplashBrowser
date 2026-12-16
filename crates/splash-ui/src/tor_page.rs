@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use adw::prelude::*;
+use gtk::glib;
 use splash_engine::{TorStatus, WebView, connect_tor_status, disconnect_tor_status, tor_status};
 
 /// Adwaita's VPN icons for the Tor connection's states.
@@ -114,4 +115,179 @@ pub fn attach(overlay: &gtk::Overlay, view: &WebView) {
     let u = update.clone();
     view.connect_load_error_notify(move |v| u(v));
     update(view);
+}
+
+thread_local! {
+    /// Country names by lowercase ISO 3166 code (from iso-codes).
+    static COUNTRIES: std::collections::HashMap<String, String> = load_countries();
+}
+
+fn load_countries() -> std::collections::HashMap<String, String> {
+    let dirs = gtk::glib::system_data_dirs();
+    let text = dirs.iter().find_map(|d| std::fs::read_to_string(d.join("iso-codes/json/iso_3166-1.json")).ok());
+    let json: serde_json::Value = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    json["3166-1"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let code = c["alpha_2"].as_str()?.to_ascii_lowercase();
+            let name = c["common_name"].as_str().or(c["name"].as_str())?;
+            Some((code, name.to_owned()))
+        })
+        .collect()
+}
+
+/// "🇩🇪 Germany" for "de" (the flag where the font has it).
+fn country(code: Option<&str>) -> String {
+    let Some(code) = code else { return "Unknown country".into() };
+    let flag: String = code
+        .chars()
+        .filter_map(|c| char::from_u32(0x1F1E6 + (c.to_ascii_lowercase() as u32).checked_sub('a' as u32)?))
+        .collect();
+    let name = COUNTRIES.with(|c| c.get(code).cloned()).unwrap_or_else(|| code.to_ascii_uppercase());
+    format!("{flag} {name}")
+}
+
+/// A step of the route: a dot on a line, a title and a detail.
+fn hop(title: &str, detail: Option<&str>, first: bool, last: bool) -> gtk::Widget {
+    let row = gtk::Box::builder().spacing(10).build();
+    let rail = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(12).build();
+    let line = |visible: bool| {
+        let l = gtk::Box::builder().width_request(2).halign(gtk::Align::Center).vexpand(true).build();
+        l.add_css_class("tor-rail");
+        l.set_opacity(if visible { 1.0 } else { 0.0 });
+        l
+    };
+    rail.append(&line(!first));
+    let dot = gtk::Box::builder().width_request(10).height_request(10).halign(gtk::Align::Center).build();
+    dot.add_css_class("tor-dot");
+    rail.append(&dot);
+    rail.append(&line(!last));
+    row.append(&rail);
+    let text = gtk::Box::builder().orientation(gtk::Orientation::Vertical).margin_top(4).margin_bottom(4).build();
+    text.append(&gtk::Label::builder().label(title).xalign(0.0).build());
+    if let Some(detail) = detail {
+        text.append(&gtk::Label::builder().label(detail).xalign(0.0).css_classes(["dim-label", "caption"]).build());
+    }
+    row.append(&text);
+    row.upcast()
+}
+
+fn style() {
+    thread_local!(static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
+    if !DONE.replace(true) {
+        crate::ui::style(
+            ".tor-rail { background-color: alpha(@accent_bg_color, 0.6); }
+             .tor-dot { border-radius: 5px; background-color: @accent_bg_color; }",
+        );
+    }
+}
+
+/// The page's host, for http(s) pages (what the circuit view is for).
+pub fn page_host(view: &WebView) -> Option<String> {
+    let uri = glib::Uri::parse(&view.uri(), glib::UriFlags::NONE).ok()?;
+    matches!(uri.scheme().as_str(), "http" | "https").then_some(())?;
+    uri.host().map(|h| h.to_string()).filter(|h| !h.is_empty())
+}
+
+/// Tor Browser's circuit view: the relays the page's site goes through,
+/// and a new circuit for it.
+pub fn show_circuit(anchor: &impl IsA<gtk::Widget>, view: &WebView, new_circuit: Rc<dyn Fn()>) {
+    style();
+    let Some(host) = page_host(view) else { return };
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(10)
+        .margin_top(12)
+        .margin_bottom(12)
+        .margin_start(12)
+        .margin_end(12)
+        .width_request(300)
+        .build();
+    content.append(&gtk::Label::builder().label("Tor Circuit").css_classes(["title-4"]).xalign(0.0).build());
+    content.append(
+        &gtk::Label::builder()
+            .label(&host)
+            .css_classes(["dim-label"])
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .build(),
+    );
+    let route = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    route.append(
+        &gtk::Spinner::builder().spinning(true).halign(gtk::Align::Center).margin_top(12).margin_bottom(12).build(),
+    );
+    content.append(&route);
+    let button = gtk::Button::builder()
+        .label("New Circuit for This Site")
+        .tooltip_text("Ctrl+Shift+L")
+        .halign(gtk::Align::Start)
+        .build();
+    content.append(&button);
+    let popover = gtk::Popover::builder().child(&content).position(gtk::PositionType::Bottom).build();
+    let p = popover.downgrade();
+    button.connect_clicked(move |_| {
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+        new_circuit();
+    });
+
+    let (r, shown) = (route.downgrade(), host.clone());
+    splash_engine::tor_site_circuit(&host, move |circuit| {
+        let Some(route) = r.upgrade() else { return };
+        while let Some(child) = route.first_child() {
+            route.remove(&child);
+        }
+        let Some(circuit) = circuit else {
+            route.append(
+                &gtk::Label::builder()
+                    .label("This site has no open circuit now. It gets one when the page loads something: reload it.")
+                    .wrap(true)
+                    .max_width_chars(36)
+                    .xalign(0.0)
+                    .build(),
+            );
+            return;
+        };
+        route.append(&hop("This browser", None, true, false));
+        let n = circuit.relays.len();
+        for (i, relay) in circuit.relays.iter().enumerate() {
+            let role = match (i, circuit.onion) {
+                (0, _) => "Guard",
+                (i, false) if i + 1 == n => "Exit",
+                (i, true) if i + 1 == n => "Rendezvous",
+                _ => "Relay",
+            };
+            let detail = match &relay.address {
+                Some(ip) => format!("{role} · {ip}"),
+                None => role.to_owned(),
+            };
+            route.append(&hop(&country(relay.country.as_deref()), Some(&detail), false, false));
+        }
+        if circuit.onion {
+            route.append(&hop("Onion site relays", Some("Hidden: the site's side of the route"), false, false));
+        }
+        route.append(&hop(&shown, None, false, true));
+        if circuit.other_legs > 0 {
+            route.append(
+                &gtk::Label::builder()
+                    .label("Tor also sends this site's traffic over a second route to the same exit, to keep it fast.")
+                    .wrap(true)
+                    .max_width_chars(36)
+                    .xalign(0.0)
+                    .css_classes(["dim-label", "caption"])
+                    .margin_top(6)
+                    .build(),
+            );
+        }
+    });
+
+    popover.set_parent(anchor);
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
 }
