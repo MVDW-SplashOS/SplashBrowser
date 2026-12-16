@@ -2,7 +2,8 @@
 //! in Chrome. One tile per site (eight videos of one site are one tile),
 //! ranked by visits, more recent first among equals. Click: open here;
 //! middle click: a new tab; right click: Remove (the site stays in the
-//! history, the page just doesn't show it). Private windows show nothing.
+//! history, the page just doesn't show it). Private windows say what
+//! private windows are instead.
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
@@ -107,10 +108,11 @@ fn style() {
 /// Puts the new tab page over `view` in `overlay`. `open_new_tab` opens a
 /// page in a new tab (a tile's middle click).
 pub fn attach(overlay: &gtk::Overlay, view: &WebView, private: bool, open_new_tab: Rc<dyn Fn(&str)>) {
+    style();
     if private {
+        attach_private(overlay, view);
         return;
     }
-    style();
     let grid = gtk::FlowBox::builder()
         .max_children_per_line(4)
         .min_children_per_line(4)
@@ -168,6 +170,34 @@ pub fn attach(overlay: &gtk::Overlay, view: &WebView, private: bool, open_new_ta
             u(&v);
         }
     });
+    update(view);
+}
+
+/// A private window's blank tab: what private windows are.
+fn attach_private(overlay: &gtk::Overlay, view: &WebView) {
+    let status = adw::StatusPage::builder()
+        .icon_name(crate::window::PRIVATE_ICON)
+        .title("Private Window")
+        .description(
+            "Pages you visit in private windows are not kept in your history, and their \
+             cookies, site data and cache are deleted when you close the last private window.\n\n\
+             Downloads and bookmarks you make are kept. Extensions don't run here.\n\n\
+             Private doesn't make you invisible: the sites you visit, your network \
+             (an employer or school) and your internet provider can still see what you do.",
+        )
+        .css_classes(["new-tab-page", "private-page"])
+        .visible(false)
+        .build();
+    overlay.add_overlay(&status);
+    let update = move |view: &WebView| {
+        let uri = view.uri();
+        status.set_visible((uri.is_empty() || uri == "about:blank") && view.load_error() == 0);
+    };
+    let update = Rc::new(update);
+    let u = update.clone();
+    view.connect_uri_notify(move |v| u(v));
+    let u = update.clone();
+    view.connect_load_error_notify(move |v| u(v));
     update(view);
 }
 

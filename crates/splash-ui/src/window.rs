@@ -203,12 +203,13 @@ impl BrowserWindow {
         start.append(&gtk::WindowControls::new(gtk::PackType::Start));
         strip.append(&gtk::WindowHandle::builder().child(&start).build());
         if private {
-            let label = gtk::Label::builder()
-                .label("Private")
-                .tooltip_text("Pages in this window leave no history, cookies or site data behind")
-                .css_classes(["private-label"])
+            let icon = gtk::Image::builder()
+                .icon_name(PRIVATE_ICON)
+                .pixel_size(16)
+                .tooltip_text("Private window: pages leave no history, cookies or site data behind")
+                .css_classes(["private-icon"])
                 .build();
-            start.append(&label);
+            start.append(&icon);
         }
         // The new-tab button follows the last tab (the tab bar takes only
         // the room its tabs need, and scrolls when they don't fit); the rest
@@ -368,10 +369,14 @@ fn fit_tabs(tab_bar: &adw::TabBar) {
     tab_bar.set_hexpand(false);
 }
 
+/// Adwaita's icon for private windows (in the tab strip and on their
+/// blank tabs).
+pub(crate) const PRIVATE_ICON: &str = "user-not-tracked-symbolic";
+
 pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
-         .private-label { font-weight: bold; padding: 0 10px; }
+         .private-icon { padding: 0 8px 0 10px; }
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
          tabbar tab { min-width: 200px; }",
