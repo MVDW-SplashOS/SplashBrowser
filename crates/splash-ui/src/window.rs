@@ -995,38 +995,6 @@ impl Inner {
         if let Some(strip) = self.tab_bar.parent() {
             strip.add_controller(target);
         }
-
-        // a tab held over another of our windows brings it forward, so its
-        // tab strip can be reached (only watches; takes no drop)
-        let motion = gtk::DropControllerMotion::new();
-        let hover: Rc<RefCell<Option<glib::SourceId>>> = Rc::default();
-        let (this, h) = (Rc::downgrade(self), hover.clone());
-        motion.connect_enter(move |m, _, _| {
-            let Some(this) = this.upgrade() else { return };
-            let ours = m.drop().is_some_and(|d| d.formats().contains_type(DraggedTab::static_type()));
-            let from_here = this.tab_drag.borrow().is_some();
-            if !ours || from_here {
-                return;
-            }
-            let w = Rc::downgrade(&this);
-            let h2 = h.clone();
-            let id = glib::timeout_add_local_once(std::time::Duration::from_millis(400), move || {
-                h2.replace(None);
-                if let Some(this) = w.upgrade() {
-                    log::info!("{}: a tab is held over it, raising it", this.log_name());
-                    this.window.present();
-                }
-            });
-            if let Some(old) = h.replace(Some(id)) {
-                old.remove();
-            }
-        });
-        motion.connect_leave(move |_| {
-            if let Some(id) = hover.replace(None) {
-                id.remove();
-            }
-        });
-        self.window.add_controller(motion);
     }
 
     /// Where a tab dropped at `x` (in the tab strip) goes: after the tabs
@@ -1066,7 +1034,14 @@ impl Inner {
         };
         let (ox, oy) = self.window.surface_transform();
         let (sx, sy) = (point.x() as f64 + ox, point.y() as f64 + oy);
-        let content = gtk::gdk::ContentProvider::for_value(&DraggedTab::new(page).to_value());
+        // Our windows take the DraggedTab value. Other apps see one empty
+        // type: Firefox's tab type, which KDE's desktop refuses (else it
+        // takes any drop and shows a placeholder square), and with one type
+        // and no data KIO (Dolphin) has nothing to offer to save.
+        let content = gtk::gdk::ContentProvider::new_union(&[
+            gtk::gdk::ContentProvider::for_value(&DraggedTab::new(page).to_value()),
+            gtk::gdk::ContentProvider::for_bytes("application/x-moz-tabbrowser-tab", &glib::Bytes::from_static(b"")),
+        ]);
         let Some(drag) = gtk::gdk::Drag::begin(&surface, device, &content, gtk::gdk::DragAction::MOVE, sx, sy) else {
             return;
         };
