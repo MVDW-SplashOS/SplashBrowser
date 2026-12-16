@@ -53,6 +53,11 @@ const NEW_TAB_TITLE: &str = "New Tab";
 /// changes windows).
 type Owner = Rc<RefCell<Weak<Inner>>>;
 
+thread_local! {
+    /// Set when one of our windows takes the tab being dragged.
+    static TAB_DROP_TAKEN: Cell<bool> = const { Cell::new(false) };
+}
+
 struct Tab {
     id: TabId,
     page: adw::TabPage,
@@ -968,12 +973,14 @@ impl Inner {
             let source = ALL_WINDOWS
                 .with_borrow(|l| l.iter().filter_map(Weak::upgrade).find(|w| w.tab_view.page_position(&page) >= 0));
             let Some(source) = source else { return false };
+            TAB_DROP_TAKEN.set(true);
             if Rc::ptr_eq(&source, &this) {
                 let (to, from) = (this.drop_position(x), this.tab_view.page_position(&page));
                 this.tab_view.reorder_page(&page, if to > from { to - 1 } else { to });
                 return true;
             }
             if source.private != this.private {
+                TAB_DROP_TAKEN.set(false);
                 return false;
             }
             log::info!("{}: tab dropped here from {}", this.log_name(), source.log_name());
@@ -1064,6 +1071,7 @@ impl Inner {
             return;
         };
         log::info!("{}: tab drag begins", self.log_name());
+        TAB_DROP_TAKEN.set(false);
         let icon = gtk::Label::builder()
             .label(page.title().as_str())
             .max_width_chars(30)
@@ -1075,12 +1083,20 @@ impl Inner {
         }
         drag.set_hotspot(20, 16);
         let (this, page) = (Rc::downgrade(self), page.clone());
-        let ended = Rc::downgrade(self);
-        drag.connect_drop_performed(|d| log::info!("tab drop performed ({:?})", d.selected_action()));
+        let (ended, dropped) = (Rc::downgrade(self), page.clone());
         drag.connect_dnd_finished(move |_| {
             if let Some(this) = ended.upgrade() {
-                log::info!("{}: tab drag dropped", this.log_name());
+                let ours = TAB_DROP_TAKEN.get();
+                log::info!(
+                    "{}: tab drag dropped {}",
+                    this.log_name(),
+                    if ours { "on a window of ours" } else { "elsewhere" }
+                );
                 this.tab_drag.replace(None);
+                // another app took it (KDE's desktop takes anything)
+                if !ours {
+                    this.detach_dragged(&dropped);
+                }
             }
         });
         self.tab_drag.replace(Some(drag.clone()));
@@ -1091,15 +1107,21 @@ impl Inner {
             // let go anywhere but on a tab strip (compositors cancel a drop
             // nothing takes; KWin with varying reasons): its own window,
             // unless it has that already
-            if this.tab_view.page_position(&page) >= 0
-                && this.tab_view.n_pages() > 1
-                && let Some(view) = this.open_window_for_tab()
-            {
-                this.reordering.set(true);
-                this.tab_view.transfer_page(&page, &view, 0);
-                this.reordering.set(false);
-            }
+            this.detach_dragged(&page);
         });
+    }
+
+    /// A tab let go outside our tab strips: its own window, unless it has
+    /// that already.
+    fn detach_dragged(&self, page: &adw::TabPage) {
+        if self.tab_view.page_position(page) >= 0
+            && self.tab_view.n_pages() > 1
+            && let Some(view) = self.open_window_for_tab()
+        {
+            self.reordering.set(true);
+            self.tab_view.transfer_page(page, &view, 0);
+            self.reordering.set(false);
+        }
     }
 
     /// A dragged tab came back. Some compositors (KWin) report a drop on
