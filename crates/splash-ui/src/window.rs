@@ -11,7 +11,7 @@
 //! a collapsed group's tabs wait in a second, hidden AdwTabView.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use adw::prelude::*;
@@ -49,11 +49,31 @@ impl TabId {
 
 const NEW_TAB_TITLE: &str = "New Tab";
 
+/// The window a tab is in, shared by the tab's handlers (a dragged tab
+/// changes windows).
+type Owner = Rc<RefCell<Weak<Inner>>>;
+
 struct Tab {
     id: TabId,
     page: adw::TabPage,
     view: WebView,
     group: Option<GroupId>,
+    owner: Owner,
+}
+
+/// Opens an empty window (private or not); its tab view.
+type WindowFactory = Rc<dyn Fn(bool) -> Option<adw::TabView>>;
+
+thread_local! {
+    /// Every browser window, to find where a dragged tab came from.
+    static ALL_WINDOWS: RefCell<Vec<Weak<Inner>>> = const { RefCell::new(Vec::new()) };
+    /// Opens an empty window (private or not) for a tab dragged out.
+    static EMPTY_WINDOW: RefCell<Option<WindowFactory>> = const { RefCell::new(None) };
+}
+
+/// How to open an empty browser window (the app owns its windows).
+pub fn set_empty_window_factory(f: impl Fn(bool) -> Option<adw::TabView> + 'static) {
+    EMPTY_WINDOW.with_borrow_mut(|e| *e = Some(Rc::new(f)));
 }
 
 pub(crate) struct Inner {
@@ -254,6 +274,10 @@ impl BrowserWindow {
             closing: Cell::new(false),
         });
         inner.connect(app);
+        ALL_WINDOWS.with_borrow_mut(|l| {
+            l.retain(|w| w.strong_count() > 0);
+            l.push(Rc::downgrade(&inner));
+        });
         if !private {
             crate::extension_host::register(&inner);
         }
@@ -272,6 +296,11 @@ impl BrowserWindow {
     /// The WebView of a tab (tests and future extension APIs).
     pub fn view(&self, id: TabId) -> Option<WebView> {
         self.inner.tabs.borrow().iter().find(|t| t.id == id).map(|t| t.view.clone())
+    }
+
+    /// The window's tabs (a dragged tab is dropped into it).
+    pub fn tab_view(&self) -> adw::TabView {
+        self.inner.tab_view.clone()
     }
 
     pub fn is_private(&self) -> bool {
@@ -676,6 +705,18 @@ impl Inner {
         };
         let r = report.clone();
         self.tab_view.connect_page_attached(move |_, _, _| r());
+        // a tab dragged in from another window, or out into a new one
+        let this = Rc::downgrade(self);
+        self.tab_view.connect_page_attached(move |_, page, _| {
+            if let Some(this) = this.upgrade() {
+                this.adopt(page);
+            }
+        });
+        let private = self.private;
+        self.tab_view.connect_create_window(move |_| {
+            let factory = EMPTY_WINDOW.with_borrow(Clone::clone)?;
+            factory(private)
+        });
         let r = report.clone();
         self.tab_view.connect_page_detached(move |_, _, _| r());
         let r = report.clone();
@@ -740,6 +781,52 @@ impl Inner {
         });
     }
 
+    /// `page` arrived in this window: if it was another window's tab (the
+    /// user dragged it here), the tab and its handlers move along. A window
+    /// left without tabs closes.
+    fn adopt(self: &Rc<Self>, page: &adw::TabPage) {
+        if self.tabs.borrow().iter().any(|t| &t.page == page) {
+            return;
+        }
+        let source = ALL_WINDOWS.with_borrow(|l| {
+            l.iter()
+                .filter_map(Weak::upgrade)
+                .find(|w| !Rc::ptr_eq(w, self) && w.tabs.borrow().iter().any(|t| &t.page == page))
+        });
+        let Some(source) = source else { return };
+        if source.private != self.private {
+            // private pages live in their own session: send it back
+            let (page, here, back) = (page.clone(), self.tab_view.clone(), source.tab_view.clone());
+            glib::idle_add_local_once(move || {
+                if here.page_position(&page) >= 0 {
+                    here.transfer_page(&page, &back, back.n_pages());
+                }
+            });
+            return;
+        }
+        let mut tab = {
+            let mut tabs = source.tabs.borrow_mut();
+            let Some(i) = tabs.iter().position(|t| &t.page == page) else { return };
+            tabs.remove(i)
+        };
+        let was_grouped = tab.group.take().is_some();
+        *tab.owner.borrow_mut() = Rc::downgrade(self);
+        let view = tab.view.clone();
+        self.tabs.borrow_mut().push(tab);
+        self.sync_header_if(&view);
+        self.report_to_extensions();
+        if source.tabs.borrow().is_empty() {
+            // its last tab left: the window goes (after the drop finished)
+            let window = source.window.clone();
+            glib::idle_add_local_once(move || window.destroy());
+        } else {
+            if was_grouped {
+                source.groups_changed();
+            }
+            source.report_to_extensions();
+        }
+    }
+
     fn add_tab(self: &Rc<Self>, uri: &str, select: bool) -> TabId {
         let id = TabId::next();
         let view = if self.private { WebView::new_private() } else { WebView::new() };
@@ -752,53 +839,61 @@ impl Inner {
         });
         let page = self.tab_view.append(&crate::error_page::wrap(&view, search));
         page.set_title(NEW_TAB_TITLE);
-        self.tabs.borrow_mut().push(Tab { id, page: page.clone(), view: view.clone(), group: None });
-        let this = Rc::downgrade(self);
+        // the window the tab is in now: tabs move between windows (dragged)
+        let owner: Owner = Rc::new(RefCell::new(Rc::downgrade(self)));
+        self.tabs.borrow_mut().push(Tab {
+            id,
+            page: page.clone(),
+            view: view.clone(),
+            group: None,
+            owner: owner.clone(),
+        });
+        let this = owner.clone();
         view.on_browser_ready(move |_| {
-            if let Some(this) = this.upgrade() {
+            if let Some(this) = this.borrow().upgrade() {
                 this.report_to_extensions();
             }
         });
 
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_picture_in_picture_window(move |view, popup, width, height| {
-            if let Some(this) = this.upgrade() {
+            if let Some(this) = this.borrow().upgrade() {
                 this.show_pip(view, popup, width, height);
             }
         });
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_show_requested(move |view| {
-            if let Some(this) = this.upgrade() {
+            if let Some(this) = this.borrow().upgrade() {
                 this.show_view(view);
             }
         });
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_has_video_notify(move |view| {
-            if let Some(this) = this.upgrade() {
+            if let Some(this) = this.borrow().upgrade() {
                 this.sync_header_if(view);
             }
         });
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_security_notify(move |view| {
-            if let Some(this) = this.upgrade() {
+            if let Some(this) = this.borrow().upgrade() {
                 this.sync_header_if(view);
             }
         });
 
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_title_notify(glib::clone!(
             #[weak]
             page,
             move |view| {
                 let title = view.title();
                 page.set_title(if title.is_empty() { NEW_TAB_TITLE } else { &title });
-                if let Some(this) = this.upgrade() {
+                if let Some(this) = this.borrow().upgrade() {
                     this.sync_header_if(view);
                 }
             }
         ));
         for prop in ["uri", "is-loading", "can-go-back", "can-go-forward"] {
-            let this = Rc::downgrade(self);
+            let this = owner.clone();
             view.connect_notify_local(
                 Some(prop),
                 glib::clone!(
@@ -806,7 +901,7 @@ impl Inner {
                     page,
                     move |view, _| {
                         page.set_loading(view.is_loading());
-                        if let Some(this) = this.upgrade() {
+                        if let Some(this) = this.borrow().upgrade() {
                             this.sync_header_if(view);
                         }
                     }
@@ -835,9 +930,9 @@ impl Inner {
             ),
         );
         // a video's fullscreen button: the window shows only the page
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_notify_local(Some("is-fullscreen"), move |view, _| {
-            let Some(this) = this.upgrade() else { return };
+            let Some(this) = this.borrow().upgrade() else { return };
             if view.is_fullscreen() {
                 if this.current().as_ref() != Some(view) {
                     view.exit_fullscreen();
@@ -851,29 +946,29 @@ impl Inner {
             }
         });
         for prop in ["is-playing-audio", "muted"] {
-            let this = Rc::downgrade(self);
+            let this = owner.clone();
             view.connect_notify_local(
                 Some(prop),
                 glib::clone!(
                     #[weak]
                     page,
                     move |_, _| {
-                        if let Some(this) = this.upgrade() {
+                        if let Some(this) = this.borrow().upgrade() {
                             this.sync_indicator(&page);
                         }
                     }
                 ),
             );
         }
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_new_tab_requested(move |opener, uri, select| {
-            if let Some(this) = this.upgrade() {
+            if let Some(this) = this.borrow().upgrade() {
                 this.add_tab_from(opener, uri, select);
             }
         });
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_context_menu(move |view, menu| {
-            let Some(this) = this.upgrade() else { return };
+            let Some(this) = this.borrow().upgrade() else { return };
             let weak = Rc::downgrade(&this);
             let v = view.clone();
             let run = Rc::new(move |c: Command| {
@@ -883,9 +978,9 @@ impl Inner {
             });
             context_menu::show(view, menu, this.private, run);
         });
-        let this = Rc::downgrade(self);
+        let this = owner.clone();
         view.connect_closed(move |view| {
-            let Some(this) = this.upgrade() else { return };
+            let Some(this) = this.borrow().upgrade() else { return };
             // Defer: `closed` may fire from inside the close-page handler.
             let view = view.clone();
             glib::idle_add_local_once(move || this.on_view_closed(&view));

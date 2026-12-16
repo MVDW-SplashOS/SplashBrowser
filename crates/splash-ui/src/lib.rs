@@ -22,6 +22,6 @@ pub mod widevine;
 mod window;
 
 pub use extension_host::init as init_extension_host;
-pub use window::{BrowserWindow, OPEN_WINDOW, TabId, open_window, style_private_windows};
+pub use window::{BrowserWindow, OPEN_WINDOW, TabId, open_window, set_empty_window_factory, style_private_windows};
 
 pub const APP_ID: &str = "com.splashos.Browser";
