@@ -827,6 +827,7 @@ impl Inner {
             match this.tab_for_page(page) {
                 // Finished in on_view_closed once CEF has closed the browser.
                 Some(view) => {
+                    log::info!("{}: closing a tab ({})", this.log_name(), view.uri());
                     view.close();
                     glib::Propagation::Stop
                 }
@@ -1357,6 +1358,7 @@ impl Inner {
     }
 
     fn open_target(self: &Rc<Self>, url: &str, target: Target) {
+        log::info!("{}: opening {url} ({target:?})", self.log_name());
         match target {
             Target::Here => match self.current() {
                 Some(view) => {
