@@ -1,0 +1,83 @@
+--- a/services/audio/output_device_mixer_impl.cc
++++ b/services/audio/output_device_mixer_impl.cc
+@@ -19,6 +19,13 @@
+ namespace audio {
+ 
+ constexpr base::TimeDelta OutputDeviceMixerImpl::kSwitchToUnmixedPlaybackDelay;
++
++namespace {
++// Surf: all of a device's streams are always played as one mix, not only
++// while echo cancellation listens: one stream in the system's volume mixer
++// for the whole browser, not one per tab.
++constexpr bool kAlwaysMix = true;
++}  // namespace
+ constexpr double OutputDeviceMixerImpl::kDefaultVolume;
+ 
+ namespace {
+@@ -489,6 +496,16 @@
+     return;
+   }
+ 
++  if (kAlwaysMix) {
++    // Mixing goes on without listeners: it stops with the last stream.
++    if (MixingInProgress() && active_tracks_.empty()) {
++      StopMixingGraphPlayback(MixingError::kNone);
++    } else if (!MixingInProgress()) {
++      mixing_graph_output_stream_.reset();
++    }
++    return;
++  }
++
+   if (!MixingInProgress()) {
+     // There is no mixing in progress and no more listeners left: closing
+     // the warmed up stream.
+@@ -520,7 +537,7 @@
+ 
+   // Defer opening the physical output stream, as the audio mix is requested.
+   // The physical stream will be open on start if needed.
+-  if (HasListeners())
++  if (HasListeners() || kAlwaysMix)
+     return true;
+ 
+   return mix_track->OpenIndependentRenderingStream();
+@@ -548,7 +565,7 @@
+   if (MixingInProgress()) {
+     // We are playing all audio as a |mixing_graph_| output.
+     mix_track->StartProvidingAudioToMixingGraph();
+-  } else if (HasListeners()) {
++  } else if (HasListeners() || kAlwaysMix) {
+     // Either we are starting the first active stream, or the previous switch to
+     // playing via the mixing graph failed because the its output stream failed
+     // to open. In any case, none of the active streams are playing individually
+@@ -588,7 +605,7 @@
+       // All listeners are gone, which means a switch to an independent playback
+       // is scheduled. But since we have no active tracks, we can stop mixing
+       // immediately.
+-      DCHECK(switch_to_unmixed_playback_delay_timer_.IsRunning());
++      DCHECK(kAlwaysMix || switch_to_unmixed_playback_delay_timer_.IsRunning());
+       StopMixingGraphPlayback(MixingError::kNone);
+     }
+ 
+@@ -673,7 +690,7 @@
+ 
+ void OutputDeviceMixerImpl::EnsureMixingGraphOutputStreamOpen() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(owning_sequence_);
+-  DCHECK(HasListeners());
++  DCHECK(HasListeners() || kAlwaysMix);
+   if (mixing_graph_output_stream_)
+     return;
+   TRACE_EVENT1(TRACE_DISABLED_BY_DEFAULT("audio"),
+--- a/media/audio/pulse/pulse_util.cc
++++ b/media/audio/pulse/pulse_util.cc
+@@ -37,8 +37,9 @@
+ constexpr char kBrowserDisplayName[] = "google-chrome";
+ #define PRODUCT_STRING "Google Chrome"
+ #else
+-constexpr char kBrowserDisplayName[] = "chromium-browser";
+-#define PRODUCT_STRING "Chromium"
++// Surf: its streams in the system's volume mixer are named and drawn as Surf
++constexpr char kBrowserDisplayName[] = "com.splashos.Surf";
++#define PRODUCT_STRING "Surf"
+ #endif
+ 
+ #if defined(DLOPEN_PULSEAUDIO)

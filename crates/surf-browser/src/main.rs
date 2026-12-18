@@ -27,11 +27,24 @@ use gtk::{gio, glib};
 use surf_ui::prefs::Prefs;
 use surf_ui::{APP_ID, BrowserWindow, Session, address};
 
+/// Chromium's audio process gives PulseAudio (PipeWire) no name, so the
+/// system's volume mixer showed "Chromium". PULSE_PROP is read by every
+/// PulseAudio client: the audio process, a child of this one, inherits it.
+fn name_audio_stream() {
+    if std::env::var_os("PULSE_PROP").is_some() {
+        return;
+    }
+    let props = "application.name=Surf application.id=com.splashos.Surf application.icon_name=com.splashos.Surf";
+    // SAFETY: no other thread runs yet (only the subprocess check came before)
+    unsafe { std::env::set_var("PULSE_PROP", props) };
+}
+
 fn main() -> ExitCode {
     // Chromium subprocesses re-execute this binary: before anything else.
     if let Some(code) = surf_engine::run_subprocess() {
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
+    name_audio_stream();
     // SplashBrowser's profile becomes Surf's (before anything opens it)
     if let Err(e) = migrate::from_splash() {
         eprintln!("surf-browser: {e}");
