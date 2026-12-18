@@ -11,6 +11,11 @@
 //! Without Downloads (not installed, or not answering) files go to the
 //! Downloads folder and pages can still be saved; videos cannot.
 //!
+//! Not on SplashOS the browser does it all itself: its settings say where
+//! files go and whether to ask, its own Downloads dialog
+//! ([`crate::download_list`]) lists them, and magnet links go to the
+//! system's torrent app.
+//!
 //! Ctrl+S ([`save_page`]): Downloads says what the page can be saved as
 //! (Detect) and where (Plan); the save dialog offers those as a choice
 //! ("Save as: Video / Audio Only / Web Page, Single File / …").
@@ -65,8 +70,23 @@ fn bus() -> Option<gio::DBusConnection> {
     gio::bus_get_sync(gio::BusType::Session, None::<&gio::Cancellable>).ok()
 }
 
-/// Call Downloads (D-Bus starts it); `done` gets the reply.
+/// Not on SplashOS: the browser keeps its own list.
+fn local() -> bool {
+    !crate::on_splashos()
+}
+
+/// Where a download goes, and whether to ask, when Downloads doesn't say.
+fn local_plan() -> (PathBuf, bool) {
+    let prefs = crate::prefs::Prefs::load();
+    if local() { (prefs.download_folder(), prefs.download_ask()) } else { (downloads_dir(), false) }
+}
+
+/// Call Downloads (D-Bus starts it); `done` gets the reply. Not on SplashOS
+/// there is no Downloads to call.
 fn call(method: &str, args: glib::Variant, done: impl FnOnce(Result<glib::Variant, glib::Error>) + 'static) {
+    if local() {
+        return done(Err(glib::Error::new(gio::IOErrorEnum::NotSupported, "not SplashOS")));
+    }
     let Some(conn) = bus() else {
         return done(Err(glib::Error::new(gio::IOErrorEnum::NotConnected, "no session bus")));
     };
@@ -90,11 +110,18 @@ pub fn install() {
     splash_engine::set_download_handler(|view, request| on_download(view.as_ref(), request));
     splash_engine::set_download_observer(on_progress);
     splash_engine::set_scheme_handler(&["magnet"], |url| {
+        if local() {
+            log::info!("magnet link: to the torrent app");
+            if let Err(e) = gio::AppInfo::launch_default_for_uri(url, None::<&gio::AppLaunchContext>) {
+                log::warn!("no app opens magnet links: {e}");
+            }
+            return true;
+        }
         log::info!("magnet link: to Downloads");
         open_in_downloads(url);
         true
     });
-    if let Some(conn) = bus() {
+    if let Some(conn) = bus().filter(|_| !local()) {
         let id = conn.signal_subscribe(
             Some(NAME),
             Some(IFACE),
@@ -174,8 +201,12 @@ fn start_torrent(request: DownloadRequest, name: &str) {
     request.save_to(&path);
 }
 
-/// Show the Downloads window.
-pub fn show_manager() {
+/// Show the downloads: SplashOS Downloads' window, else the browser's
+/// own dialog.
+pub fn show_manager(parent: &gtk::Window) {
+    if local() {
+        return crate::download_list::show(parent);
+    }
     call("Show", glib::Variant::tuple_from_iter(Vec::<glib::Variant>::new()), |r| {
         if let Err(e) = r {
             log::warn!("cannot show Downloads: {e}");
@@ -241,7 +272,7 @@ pub fn with_extension(path: &Path, ext: &str, known: &[String]) -> PathBuf {
 
 fn on_download(view: Option<&WebView>, request: DownloadRequest) {
     let name = if request.suggested_name.is_empty() { "download".to_string() } else { request.suggested_name.clone() };
-    if opens_in_downloads(&name, &request.mime) && bus().is_some() {
+    if opens_in_downloads(&name, &request.mime) && bus().is_some() && !local() {
         return start_torrent(request, &name);
     }
     let args = (request.url.as_str(), request.page_url.as_str(), name.as_str(), request.mime.as_str()).to_variant();
@@ -249,7 +280,7 @@ fn on_download(view: Option<&WebView>, request: DownloadRequest) {
     call("Plan", args, move |r| {
         let (folder, ask) = match r.ok().and_then(|v| v.get::<(String, bool)>()) {
             Some((f, a)) => (PathBuf::from(f), a),
-            None => (downloads_dir(), false),
+            None => local_plan(),
         };
         if !ask {
             let _ = std::fs::create_dir_all(&folder);
@@ -278,6 +309,11 @@ fn start(request: DownloadRequest, path: PathBuf) {
     let args =
         (request.url.as_str(), request.page_url.as_str(), path.display().to_string(), request.total).to_variant();
     log::info!("download {id}: {} → {}", request.url, path.display());
+    if local() {
+        crate::download_list::store().start(id, &request.url, &path, request.total);
+        request.save_to(&path);
+        return;
+    }
     request.save_to(&path);
     call("Track", args, move |r| {
         let job = r.ok().and_then(|v| v.get::<(String,)>()).map(|v| v.0);
@@ -294,6 +330,12 @@ fn start(request: DownloadRequest, path: PathBuf) {
 }
 
 fn on_progress(p: &DownloadProgress) {
+    if local() {
+        if p.state != DownloadState::Running {
+            log::info!("download {}: {:?}", p.id, p.state);
+        }
+        return crate::download_list::store().progress(p);
+    }
     if let Some(path) = STATE.with_borrow(|s| s.torrents.get(&p.id).cloned()) {
         if p.state != DownloadState::Running {
             STATE.with_borrow_mut(|s| s.torrents.remove(&p.id));
@@ -409,8 +451,10 @@ pub fn save_page(parent: &gtk::Window, view: &WebView) {
         };
         let kind_name = if first.id == "audio" { format!("x.{}", first.extension) } else { name.clone() };
         call("Plan", (url.as_str(), url.as_str(), kind_name.as_str(), "").to_variant(), move |r| {
-            let folder =
-                r.ok().and_then(|v| v.get::<(String, bool)>()).map_or_else(downloads_dir, |(f, _)| PathBuf::from(f));
+            let folder = r
+                .ok()
+                .and_then(|v| v.get::<(String, bool)>())
+                .map_or_else(|| local_plan().0, |(f, _)| PathBuf::from(f));
             let _ = std::fs::create_dir_all(&folder);
             let dialog = save_dialog(Some(&parent), "Save", &folder, &name, &choices);
             let keep = dialog.clone();
@@ -475,6 +519,9 @@ fn save_as(view: &WebView, url: &str, choice: &str, path: PathBuf) {
                 };
                 if r.is_err() {
                     return;
+                }
+                if local() {
+                    return crate::download_list::store().saved(&u, &p, size);
                 }
                 // shown in Downloads like any other download
                 call("Track", (u.as_str(), u.as_str(), p.display().to_string(), size).to_variant(), move |r| {

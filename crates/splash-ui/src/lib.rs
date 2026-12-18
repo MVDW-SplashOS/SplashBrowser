@@ -4,6 +4,7 @@
 pub mod address;
 pub mod bookmarks;
 mod context_menu;
+pub mod download_list;
 pub mod downloads;
 mod error_page;
 mod extension_host;
@@ -13,6 +14,7 @@ pub mod history;
 mod new_tab_page;
 mod omnibox;
 pub mod prefs;
+mod settings_dialog;
 mod side_panel;
 mod site_info;
 mod tab_groups;
@@ -29,3 +31,45 @@ pub use window::{
 };
 
 pub const APP_ID: &str = "com.splashos.Browser";
+
+/// Running on SplashOS: its Settings shows the browser's settings and its
+/// Downloads app lists the downloads. Elsewhere the browser has dialogs of
+/// its own for both. `SPLASH_OS=splashos` (or anything else) decides for
+/// tests.
+pub fn on_splashos() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        if let Ok(os) = std::env::var("SPLASH_OS") {
+            return os == "splashos";
+        }
+        // the host's, in a Flatpak
+        ["/run/host/os-release", "/etc/os-release", "/usr/lib/os-release"]
+            .iter()
+            .find_map(|p| std::fs::read_to_string(p).ok())
+            .is_some_and(|release| is_splashos(&release))
+    })
+}
+
+fn is_splashos(os_release: &str) -> bool {
+    os_release.lines().any(|line| {
+        let Some((key, value)) = line.split_once('=') else { return false };
+        let value = value.trim().trim_matches(['"', '\'']);
+        match key.trim() {
+            "ID" => value == "splashos",
+            "ID_LIKE" => value.split_whitespace().any(|v| v == "splashos"),
+            _ => false,
+        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn os_release() {
+        assert!(super::is_splashos("NAME=\"SplashOS\"\nID=\"splashos\"\nVARIANT_ID=\"desktop\"\n"));
+        assert!(super::is_splashos("ID=splashos\n"));
+        assert!(super::is_splashos("ID=splashos-kids\nID_LIKE=\"splashos\"\n"));
+        assert!(!super::is_splashos("ID=debian\nVERSION_ID=\"13\"\n"));
+        assert!(!super::is_splashos("ID=fedora\nID_LIKE=\"rhel splashosx\"\n"));
+    }
+}

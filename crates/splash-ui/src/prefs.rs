@@ -16,6 +16,30 @@ use std::rc::Rc;
 
 pub const DECLARATION: &str = include_str!("../../../data/settings/com.splashos.Browser.json");
 
+/// Settings only the browser's own Settings dialog shows (not on SplashOS,
+/// where Downloads' rules say where files go).
+pub const LOCAL_DECLARATION: &str = r#"{
+  "groups": [
+    {
+      "title": "Downloads",
+      "settings": [
+        {
+          "key": "download-folder",
+          "type": "folder",
+          "title": "Save Files To",
+          "default": ""
+        },
+        {
+          "key": "download-ask",
+          "type": "switch",
+          "title": "Ask Where to Save Each File",
+          "default": false
+        }
+      ]
+    }
+  ]
+}"#;
+
 const DEFAULT_SEARCH: &str = "https://duckduckgo.com/?q=%s";
 
 /// The search engines of the "search-engine" choice.
@@ -34,9 +58,10 @@ struct Declared {
 }
 
 fn declared() -> Vec<(String, Declared)> {
-    let d: Value = serde_json::from_str(DECLARATION).expect("the declaration is valid JSON");
+    let parse = |d: &str| serde_json::from_str::<Value>(d).expect("the declaration is valid JSON");
+    let (d, local) = (parse(DECLARATION), parse(LOCAL_DECLARATION));
     let mut out = Vec::new();
-    for g in d["groups"].as_array().into_iter().flatten() {
+    for g in d["groups"].as_array().into_iter().flatten().chain(local["groups"].as_array().into_iter().flatten()) {
         for s in g["settings"].as_array().into_iter().flatten() {
             let Some(key) = s["key"].as_str() else { continue };
             let choices = s["choices"]
@@ -49,6 +74,10 @@ fn declared() -> Vec<(String, Declared)> {
 }
 
 type Handler = Rc<dyn Fn(&Prefs)>;
+
+thread_local! {
+    static CURRENT: RefCell<Option<Prefs>> = const { RefCell::new(None) };
+}
 
 struct Inner {
     path: PathBuf,
@@ -68,8 +97,9 @@ impl Prefs {
         glib::user_config_dir().join("splashos/settings").join(format!("{}.json", crate::APP_ID))
     }
 
+    /// The user's settings: one for the whole browser.
     pub fn load() -> Prefs {
-        Prefs::at(&Prefs::path())
+        CURRENT.with_borrow_mut(|c| c.get_or_insert_with(|| Prefs::at(&Prefs::path())).clone())
     }
 
     pub fn at(path: &Path) -> Prefs {
@@ -104,6 +134,24 @@ impl Prefs {
             Err(e) => log::warn!("settings: cannot watch {}: {e}", path.display()),
         }
         p
+    }
+
+    /// Change a setting: written to the file (as SplashOS Settings does),
+    /// and the browser follows it at once.
+    pub fn set(&self, key: &str, value: Value) {
+        if self.0.values.borrow().get(key) == Some(&value) {
+            return;
+        }
+        self.0.values.borrow_mut().insert(key.to_string(), value);
+        let text = serde_json::to_string_pretty(&*self.0.values.borrow()).expect("JSON values");
+        if let Some(dir) = self.0.path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let new = self.0.path.with_extension("json.new");
+        if let Err(e) = std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, &self.0.path)) {
+            log::warn!("settings: cannot write {}: {e}", self.0.path.display());
+        }
+        self.emit();
     }
 
     /// Read the file again; true when something changed.
@@ -194,6 +242,20 @@ impl Prefs {
         crate::address::to_uri(&page, DEFAULT_SEARCH).unwrap_or_else(|| "about:blank".into())
     }
 
+    /// Where downloads go when the browser decides (not on SplashOS).
+    pub fn download_folder(&self) -> PathBuf {
+        let folder = self.string("download-folder");
+        if folder.starts_with('/') {
+            return PathBuf::from(folder);
+        }
+        glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| glib::home_dir().join("Downloads"))
+    }
+
+    /// Ask where each download goes (not on SplashOS).
+    pub fn download_ask(&self) -> bool {
+        self.get("download-ask").as_bool().unwrap_or(false)
+    }
+
     pub fn block_ads(&self) -> bool {
         self.get("block-ads").as_bool().unwrap_or(true)
     }
@@ -260,6 +322,22 @@ mod tests {
         for e in engines {
             assert!(e == "custom" || ENGINES.iter().any(|(x, _)| *x == e), "{e} has no address");
         }
+    }
+
+    #[test]
+    fn set_writes_the_file() {
+        let path = temp("set");
+        let p = Prefs::at(&path);
+        let seen = Rc::new(std::cell::Cell::new(0));
+        let s = seen.clone();
+        p.connect_changed(move |_| s.set(s.get() + 1));
+        p.set("download-ask", Value::Bool(true));
+        p.set("download-ask", Value::Bool(true));
+        assert_eq!(seen.get(), 1);
+        assert!(p.download_ask());
+        assert!(Prefs::at(&path).download_ask());
+        p.set("download-folder", Value::String("/srv/files".into()));
+        assert_eq!(p.download_folder(), PathBuf::from("/srv/files"));
     }
 
     #[test]

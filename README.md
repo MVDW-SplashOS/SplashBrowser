@@ -139,6 +139,12 @@ defaults from the same declaration). Today: search engine, start page, and
 content blocking. Install `data/com.splashos.Browser.desktop` too: Settings
 lists apps by their desktop files.
 
+Not on SplashOS (os-release `ID` is not `splashos`; `SPLASH_OS=splashos` or
+`SPLASH_OS=other` decides for tests) the menu's Settings item opens the
+browser's own dialog (`settings_dialog.rs`). It is built from the same
+declaration and writes the same file, plus a Downloads group: where files
+go and whether to ask (`LOCAL_DECLARATION` in `prefs.rs`).
+
 ### Downloads
 
 Downloads are SplashOS Downloads' job
@@ -159,8 +165,16 @@ Downloads' New Download (the engine stops the navigation, see
 `set_scheme_handler`), and a `.torrent` or `.nzb` file is fetched into the browser's
 cache (with the page's cookies) and opened there the same way.
 
-Without Downloads, files go to the Downloads folder and pages can still be
-saved, but videos cannot. The save dialog is `GtkFileChooserNative`: the
+Not on SplashOS the browser handles downloads itself
+(`download_list.rs`): files go to the folder of its Settings (the Downloads
+folder by default), its Downloads dialog lists them (`Ctrl+Shift+Y`, and a
+toolbar button once something downloads) with progress, Cancel, Open and
+Show in Folder, kept in `$XDG_DATA_HOME/splash-browser/downloads.json`.
+Magnet links go to the system's torrent app, and `.torrent` files download
+like any other file.
+
+On SplashOS without Downloads running, files go to the Downloads folder
+and pages can still be saved, but videos cannot. The save dialog is `GtkFileChooserNative`: the
 newer `GtkFileDialog` has no choices.
 
 ### Content blocking data

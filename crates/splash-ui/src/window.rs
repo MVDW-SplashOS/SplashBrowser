@@ -241,6 +241,10 @@ impl BrowserWindow {
             .menu_model(&menu)
             .primary(true)
             .build();
+        // not on SplashOS: the browser's own downloads, once there are any
+        if !crate::on_splashos() {
+            nav.append(&crate::download_list::toolbar_button());
+        }
         nav.append(&menu_button);
 
         let tab_view = adw::TabView::new();
@@ -504,7 +508,14 @@ impl Inner {
                 }
             }),
         );
-        ui::action(app, w, "win", "downloads", &["<Control><Shift>y"], downloads::show_manager);
+        ui::action(
+            app,
+            w,
+            "win",
+            "downloads",
+            &["<Control><Shift>y"],
+            with(|s| downloads::show_manager(s.window.upcast_ref())),
+        );
         ui::action(
             app,
             w,
@@ -555,8 +566,19 @@ impl Inner {
                 }),
             );
         }
-        // the browser's settings are a page of SplashOS Settings
-        ui::action(app, w, "win", "settings", &["<Control>comma"], prefs::open_in_settings);
+        // the browser's settings are a page of SplashOS Settings; elsewhere
+        // a dialog of its own
+        ui::action(
+            app,
+            w,
+            "win",
+            "settings",
+            &["<Control>comma"],
+            with(|s| match crate::on_splashos() {
+                true => prefs::open_in_settings(),
+                false => crate::settings_dialog::show(&s.window, &s.prefs),
+            }),
+        );
         ui::action(app, w, "win", "focus-address", &["<Control>l", "F6"], with(|s| s.focus_address()));
         // the page's video in a small window of its own (Alt+P, as the
         // Google Picture-in-Picture extension in Chrome)
