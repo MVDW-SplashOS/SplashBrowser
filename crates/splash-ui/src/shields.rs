@@ -1,6 +1,8 @@
-//! The shield at the end of the address bar (as in Brave): for the page's
-//! site, content blocking, cookie banner blocking and the paywall bypass on
-//! or off, and "Report a Broken Site". The page loads again after a change.
+//! Site Settings, the button at the end of the address bar: for the page's
+//! site, the tweaks (content blocking, cookie banner blocking and the
+//! paywall bypass on or off; the page loads again after a change), what the
+//! site was allowed or refused (permissions, each switchable, or all
+//! forgotten), and "Report a Broken Site".
 //!
 //! Sites with something off are kept in the database (table
 //! `site_shields`); a change made in a private or Tor window holds until the
@@ -70,15 +72,12 @@ fn set(site: &str, shields: SiteShields, keep: bool) {
     }
 }
 
-/// The shield button's icon for a page: up, down for something, or none.
+/// The button's icon and tooltip for a page.
 pub fn icon(url: &str) -> (&'static str, &'static str) {
-    if splash_engine::site_of(url).is_none() {
-        return ("security-high-symbolic", "Shields");
-    }
-    if splash_engine::site_shields(url) == SiteShields::default() {
-        ("security-high-symbolic", "Shields Are Up for This Site")
+    if splash_engine::site_of(url).is_none() || splash_engine::site_shields(url) == SiteShields::default() {
+        ("preferences-system-symbolic", "Site Settings")
     } else {
-        ("security-low-symbolic", "Some Shields Are Down for This Site")
+        ("preferences-system-symbolic", "Site Settings — some tweaks are off for this site")
     }
 }
 
@@ -109,63 +108,147 @@ fn popover(
 ) -> gtk::Popover {
     let url = view.uri();
     let site = splash_engine::site_of(&url);
+    // compact: the site and Report, the tweaks, the permissions, one footer line
     let content = gtk::Box::builder()
         .orientation(gtk::Orientation::Vertical)
-        .spacing(12)
-        .margin_top(12)
-        .margin_bottom(12)
-        .margin_start(12)
-        .margin_end(12)
-        .width_request(320)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .width_request(280)
         .build();
     let popover = gtk::Popover::builder().child(&content).build();
     let Some(site) = site else {
-        content.append(&gtk::Label::builder().label("Shields work on web pages").css_classes(["dim-label"]).build());
+        content.append(
+            &gtk::Label::builder()
+                .label("Site settings work on web pages")
+                .margin_top(6)
+                .margin_bottom(6)
+                .css_classes(["dim-label"])
+                .build(),
+        );
         return popover;
     };
     let shields = splash_engine::site_shields(&url);
-    let title = gtk::Label::builder()
-        .label(&site)
-        .css_classes(["title-4"])
-        .ellipsize(gtk::pango::EllipsizeMode::Middle)
-        .build();
-    content.append(&title);
-    let up = shields == SiteShields::default();
-    content.append(
+
+    let header = gtk::Box::builder().spacing(6).margin_start(6).build();
+    header.append(
         &gtk::Label::builder()
-            .label(if up { "Shields are up" } else { "Some shields are down" })
-            .css_classes(["dim-label"])
+            .label(&site)
+            .xalign(0.0)
+            .hexpand(true)
+            .css_classes(["heading"])
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
             .build(),
     );
+    let report = gtk::Button::builder()
+        .icon_name("dialog-warning-symbolic")
+        .tooltip_text("Report a Broken Site…")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "circular"])
+        .build();
+    header.append(&report);
+    content.append(&header);
 
-    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let section = |title: &str| {
+        content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        content.append(
+            &gtk::Label::builder()
+                .label(title)
+                .xalign(0.0)
+                .margin_start(6)
+                .css_classes(["caption-heading", "dim-label"])
+                .build(),
+        );
+    };
+    // a line: icon, words, switch (the words toggle it too)
+    let line = |icon: Option<&str>, name: &str, active: bool, sensitive: bool| {
+        let row = gtk::Box::builder().spacing(10).margin_start(6).margin_end(6).build();
+        if let Some(icon) = icon {
+            row.append(&gtk::Image::from_icon_name(icon));
+        }
+        let label = gtk::Label::builder().label(name).xalign(0.0).hexpand(true).build();
+        let switch = gtk::Switch::builder().active(active).sensitive(sensitive).valign(gtk::Align::Center).build();
+        row.append(&label);
+        row.append(&switch);
+        let click = gtk::GestureClick::new();
+        let s = switch.downgrade();
+        click.connect_released(move |_, _, _, _| {
+            if let Some(s) = s.upgrade()
+                && s.is_sensitive()
+            {
+                s.set_active(!s.is_active());
+            }
+        });
+        label.add_controller(click);
+        content.append(&row);
+        (row, label, switch)
+    };
+
+    section("Tweaks");
     type Field = fn(&mut SiteShields) -> &mut bool;
-    let rows: [(&str, &str, bool, Field); 3] = [
-        ("Block Ads and Trackers", "block-ads", prefs.block_ads(), |s| &mut s.ads),
-        ("Hide Cookie Banners", "block-cookie-banners", prefs.block_cookie_banners(), |s| &mut s.cookie_banners),
-        ("Bypass Paywalls", "bypass-paywalls", prefs.bypass_paywalls(), |s| &mut s.paywalls),
+    let rows: [(&str, bool, Field); 3] = [
+        ("Block ads and trackers", prefs.block_ads(), |s| &mut s.ads),
+        ("Hide cookie banners", prefs.block_cookie_banners(), |s| &mut s.cookie_banners),
+        ("Bypass paywalls", prefs.bypass_paywalls(), |s| &mut s.paywalls),
     ];
-    for (name, _key, globally, field) in rows {
+    for (name, globally, field) in rows {
         let mut current = shields;
-        let row =
-            adw::SwitchRow::builder().title(name).active(globally && *field(&mut current)).sensitive(globally).build();
+        let (row, label, switch) = line(None, name, globally && *field(&mut current), globally);
         if !globally {
-            row.set_subtitle("Off in Settings");
+            row.set_tooltip_text(Some("Off in Settings"));
+            label.add_css_class("dim-label");
         }
         let (site, view, keep) = (site.clone(), view.clone(), keep);
-        row.connect_active_notify(move |row| {
+        switch.connect_active_notify(move |switch| {
             let mut s = splash_engine::site_shields(&view.uri());
-            *field(&mut s) = row.is_active();
+            *field(&mut s) = switch.is_active();
             set(&site, s, keep);
             view.reload();
         });
-        list.append(&row);
     }
-    content.append(&list);
 
-    let report = gtk::Button::builder().label("Report a Broken Site…").build();
-    let settings =
-        gtk::Button::builder().label("Shields Settings").css_classes(["flat"]).action_name("win.settings").build();
+    let answers = crate::prompts::site_answers(view);
+    section("Permissions");
+    if answers.is_empty() {
+        content.append(
+            &gtk::Label::builder()
+                .label("The site has not asked for any")
+                .xalign(0.0)
+                .margin_start(6)
+                .css_classes(["dim-label"])
+                .build(),
+        );
+    }
+    for (p, allowed) in answers.iter().copied() {
+        let (icon, text) = crate::prompts::describe(p);
+        let (_, _, switch) = line(Some(icon), text, allowed, true);
+        let view = view.clone();
+        switch.connect_active_notify(move |switch| crate::prompts::set_answer(&view, p, switch.is_active()));
+    }
+
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let footer = gtk::Box::builder().spacing(6).build();
+    let reset = gtk::Button::builder()
+        .label("Reset Permissions")
+        .sensitive(!answers.is_empty())
+        .hexpand(true)
+        .halign(gtk::Align::Start)
+        .css_classes(["flat"])
+        .build();
+    let settings = gtk::Button::builder().label("Settings").css_classes(["flat"]).action_name("win.settings").build();
+    footer.append(&reset);
+    footer.append(&settings);
+    content.append(&footer);
+
+    let (v, weak) = (view.clone(), button.downgrade());
+    reset.connect_clicked(move |_| {
+        crate::prompts::reset_answers(&v);
+        if let Some(button) = weak.upgrade() {
+            button.popdown();
+        }
+    });
     let (view, weak) = (view.clone(), button.downgrade());
     report.connect_clicked(move |_| {
         if let Some(button) = weak.upgrade() {
@@ -173,8 +256,6 @@ fn popover(
             report_dialog(&button, &view, open.clone());
         }
     });
-    content.append(&report);
-    content.append(&settings);
     popover
 }
 
@@ -183,7 +264,7 @@ fn popover(
 fn report_url(address: &str, shields: SiteShields, what: &str) -> String {
     let on = |b: bool| if b { "on" } else { "off" };
     let body = format!(
-        "**Site:** {address}\n\n**What is broken:**\n{what}\n\n**Shields:** ads and trackers {}, cookie banners {}, paywalls {}\n\n**Browser:** SplashBrowser {} on {}\n",
+        "**Site:** {address}\n\n**What is broken:**\n{what}\n\n**Tweaks:** ads and trackers {}, cookie banners {}, paywalls {}\n\n**Browser:** SplashBrowser {} on {}\n",
         on(shields.ads),
         on(shields.cookie_banners),
         on(shields.paywalls),
@@ -203,7 +284,7 @@ fn report_dialog(parent: &impl IsA<gtk::Widget>, view: &WebView, open: Rc<dyn Fn
         .heading("Report a Broken Site")
         .body(format!(
             "The report opens as a new issue on SplashBrowser's GitHub page, where you can read it and send it. \
-             Nothing is sent before that. It names {site}, your shields for it and the browser's version."
+             Nothing is sent before that. It names {site}, your tweaks for it and the browser's version."
         ))
         .build();
     let fields = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();

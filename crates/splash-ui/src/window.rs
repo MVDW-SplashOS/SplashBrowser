@@ -202,7 +202,8 @@ impl BrowserWindow {
         nav.append(&back);
         nav.append(&forward);
         nav.append(&reload);
-        let shield = gtk::MenuButton::builder().icon_name("security-high-symbolic").tooltip_text("Shields").build();
+        let shield =
+            gtk::MenuButton::builder().icon_name("preferences-system-symbolic").tooltip_text("Site Settings").build();
         let address = gtk::Box::builder().css_classes(["linked"]).hexpand(true).build();
         if let Some(button) = &circuit {
             address.append(button);
@@ -2333,11 +2334,6 @@ impl Inner {
 
     pub(crate) fn extension_key(&self) -> &str {
         &self.ext_key
-    }
-
-    /// The address bar (permission prompts hang from it).
-    pub(crate) fn address_entry(&self) -> &gtk::Entry {
-        &self.entry
     }
 
     pub(crate) fn gtk_window(&self) -> &adw::ApplicationWindow {

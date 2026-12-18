@@ -119,6 +119,8 @@ impl Runtime {
             log_severity: LogSeverity::from(sys::cef_log_severity_t::LOGSEVERITY_WARNING),
             ..Default::default()
         };
+        // before Chromium's start-up cleanup deletes their parts
+        crate::downloads::protect_partials(&config.cache_dir);
         if initialize(Some(args.as_main_args()), Some(&settings), Some(&mut app), std::ptr::null_mut()) != 1 {
             return Err("CefInitialize failed".into());
         }

@@ -21,6 +21,7 @@ const LIMIT: usize = 300;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     Running,
+    Paused,
     Done,
     Failed,
     Cancelled,
@@ -42,12 +43,15 @@ pub struct Item {
     pub id: Option<u32>,
     /// bytes per second
     pub speed: i64,
+    /// Why it failed (this run only).
+    pub error: String,
 }
 
 impl State {
     fn name(self) -> &'static str {
         match self {
             State::Running => "running",
+            State::Paused => "paused",
             State::Done => "done",
             State::Failed => "failed",
             State::Cancelled => "cancelled",
@@ -57,13 +61,16 @@ impl State {
 
 impl Item {
     /// One the browser kept (one that ran is read as failed: the browser
-    /// stopped while it ran).
+    /// stopped while it ran; Try Again goes on with it).
     fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Item> {
-        let state = match r.get::<_, String>(5)?.as_str() {
+        let stored = r.get::<_, String>(5)?;
+        let state = match stored.as_str() {
             "done" => State::Done,
             "cancelled" => State::Cancelled,
+            "paused" => State::Paused,
             _ => State::Failed,
         };
+        let error = if stored == "running" { "The browser was closed".to_string() } else { String::new() };
         Ok(Item {
             row: r.get(0)?,
             url: r.get(1)?,
@@ -74,7 +81,13 @@ impl Item {
             started: r.get(6)?,
             id: None,
             speed: 0,
+            error,
         })
+    }
+
+    /// It can be paused, resumed or tried again: not over.
+    pub fn unfinished(&self) -> bool {
+        matches!(self.state, State::Running | State::Paused)
     }
 
     pub fn name(&self) -> String {
@@ -241,6 +254,7 @@ impl Downloads {
             started: now(),
             id: Some(id),
             speed: 0,
+            error: String::new(),
         });
         self.0.active.set(true);
         self.emit(Change::List);
@@ -254,29 +268,36 @@ impl Downloads {
         }
         let state = match p.state {
             DownloadState::Running => State::Running,
+            DownloadState::Paused => State::Paused,
             DownloadState::Done => State::Done,
             DownloadState::Failed(_) => State::Failed,
             DownloadState::Cancelled => State::Cancelled,
         };
-        {
+        let changed = {
             let mut items = self.0.items.borrow_mut();
             let Some(i) = items.iter_mut().find(|i| i.id == Some(p.id)) else { return };
             // the engine can report once more after the end
-            if i.state != State::Running {
+            if matches!(i.state, State::Done | State::Cancelled) {
                 return;
             }
+            let changed = i.state != state;
             i.received = p.received;
             i.total = p.total;
-            i.speed = p.speed;
+            i.speed = if state == State::Running { p.speed } else { 0 };
             i.state = state;
+            i.error = match &p.state {
+                DownloadState::Failed(why) => why.clone(),
+                _ => String::new(),
+            };
             if !p.path.as_os_str().is_empty() {
                 i.path.clone_from(&p.path);
             }
             if state == State::Done && i.total < 0 {
                 i.total = i.received;
             }
-        }
-        if state == State::Running {
+            changed
+        };
+        if !changed {
             self.emit(Change::Progress(p.id));
         } else {
             // written when it ends, not at every report
@@ -299,8 +320,67 @@ impl Downloads {
             started: now(),
             id: None,
             speed: 0,
+            error: String::new(),
         });
         self.0.active.set(true);
+        self.emit(Change::List);
+    }
+
+    /// Pause a running download.
+    pub fn pause(&self, index: usize) {
+        let id = self.0.items.borrow().get(index).filter(|i| i.state == State::Running).and_then(|i| i.id);
+        if let Some(id) = id {
+            splash_engine::pause_download(id);
+        }
+    }
+
+    /// Go on with a paused or failed download, from where it stopped (one
+    /// from an earlier run of the browser too).
+    pub fn resume(&self, index: usize) {
+        let Some(i) = self.0.items.borrow().get(index).cloned() else { return };
+        if !matches!(i.state, State::Paused | State::Failed) {
+            return;
+        }
+        if i.id.is_some_and(splash_engine::resume_download) {
+            return;
+        }
+        log::info!("download {}: going on from an earlier run", i.url);
+        let id = splash_engine::continue_download(&i.url, &i.path, i.total);
+        {
+            let mut items = self.0.items.borrow_mut();
+            let Some(item) = items.iter_mut().find(|x| x.row == i.row) else { return };
+            item.id = Some(id);
+            item.state = State::Running;
+            item.error.clear();
+        }
+        self.0.active.set(true);
+        if let Some(item) = self.item(id) {
+            self.write(&item);
+        }
+        self.emit(Change::List);
+    }
+
+    /// Stop a running or paused download for good (its part goes).
+    pub fn cancel(&self, index: usize) {
+        let Some(i) = self.0.items.borrow().get(index).cloned().filter(Item::unfinished) else { return };
+        if let Some(id) = i.id {
+            splash_engine::cancel_download(id);
+            // the engine knew it: it reports Cancelled
+            if self.item(id).is_some_and(|x| x.state == State::Cancelled) {
+                return;
+            }
+        }
+        // paused in an earlier run: nothing of the engine's
+        let _ = std::fs::remove_file(&i.path);
+        {
+            let mut items = self.0.items.borrow_mut();
+            let Some(item) = items.iter_mut().find(|x| x.row == i.row) else { return };
+            item.state = State::Cancelled;
+            item.speed = 0;
+        }
+        if let Some(item) = self.0.items.borrow().iter().find(|x| x.row == i.row) {
+            self.write(item);
+        }
         self.emit(Change::List);
     }
 
@@ -308,7 +388,7 @@ impl Downloads {
     pub fn remove(&self, index: usize) {
         {
             let mut items = self.0.items.borrow_mut();
-            if items.get(index).is_none_or(|i| i.state == State::Running) {
+            if items.get(index).is_none_or(Item::unfinished) {
                 return;
             }
             let gone = items.remove(index);
@@ -319,10 +399,10 @@ impl Downloads {
 
     /// Take every finished download off the list.
     pub fn clear(&self) {
-        self.0.items.borrow_mut().retain(|i| i.state == State::Running);
+        self.0.items.borrow_mut().retain(Item::unfinished);
         crate::db::check(
             "clear the downloads",
-            self.0.db.execute("DELETE FROM downloads WHERE state <> 'running'", []),
+            self.0.db.execute("DELETE FROM downloads WHERE state NOT IN ('running', 'paused')", []),
         );
         self.emit(Change::List);
     }
@@ -388,7 +468,13 @@ pub fn status(i: &Item) -> String {
         State::Done => {
             [size(i.total), host(&i.url)].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" — ")
         }
-        State::Failed => "Failed".into(),
+        State::Paused => {
+            let done =
+                if i.total > 0 { format!("{} of {}", size(i.received), size(i.total)) } else { size(i.received) };
+            format!("Paused — {done}")
+        }
+        State::Failed if i.error.is_empty() => "Failed".into(),
+        State::Failed => format!("Failed: {}", i.error),
         State::Cancelled => "Cancelled".into(),
     }
 }
@@ -488,7 +574,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
             running.borrow_mut().clear();
             let items = store().items();
             stack.set_visible_child_name(if items.is_empty() { "empty" } else { "list" });
-            clear.set_sensitive(items.iter().any(|i| i.state != State::Running));
+            clear.set_sensitive(items.iter().any(|i| !i.unfinished()));
             for (index, i) in items.iter().enumerate() {
                 let row = adw::ActionRow::builder()
                     .title(glib::markup_escape_text(&i.name()).as_str())
@@ -498,24 +584,36 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
                     .build();
                 row.add_prefix(&icon(i));
                 match i.state {
-                    State::Running => {
+                    State::Running | State::Paused => {
                         let bar = gtk::ProgressBar::builder().valign(gtk::Align::Center).width_request(120).build();
                         bar.set_fraction(fraction(i));
-                        if i.total <= 0 {
+                        if i.total <= 0 && i.state == State::Running {
                             bar.pulse();
                         }
                         row.add_suffix(&bar);
+                        let toggle = if i.state == State::Running {
+                            let b = ui_button("media-playback-pause-symbolic", "Pause");
+                            b.connect_clicked(move |_| store().pause(index));
+                            b
+                        } else {
+                            let b = ui_button("media-playback-start-symbolic", "Resume");
+                            b.connect_clicked(move |_| store().resume(index));
+                            b
+                        };
+                        row.add_suffix(&toggle);
                         let cancel = ui_button("process-stop-symbolic", "Cancel");
-                        let id = i.id;
-                        cancel.connect_clicked(move |_| {
-                            if let Some(id) = id {
-                                splash_engine::cancel_download(id);
-                            }
-                        });
+                        cancel.connect_clicked(move |_| store().cancel(index));
                         row.add_suffix(&cancel);
-                        if let Some(id) = i.id {
+                        if let Some(id) = i.id.filter(|_| i.state == State::Running) {
                             running.borrow_mut().insert(id, Running { row: row.clone(), bar });
                         }
+                    }
+                    State::Failed => {
+                        row.add_css_class("dim-label");
+                        let again = ui_button("view-refresh-symbolic", "Try Again");
+                        again.set_tooltip_text(Some(if i.received > 0 { "Go On" } else { "Try Again" }));
+                        again.connect_clicked(move |_| store().resume(index));
+                        row.add_suffix(&again);
                     }
                     State::Done if i.path.exists() => {
                         let show = ui_button("folder-open-symbolic", "Show in Folder");
@@ -529,7 +627,7 @@ pub fn show(parent: &impl IsA<gtk::Widget>) {
                     }
                     _ => row.add_css_class("dim-label"),
                 }
-                if i.state != State::Running {
+                if !i.unfinished() {
                     let remove = ui_button("window-close-symbolic", "Remove from List");
                     remove.connect_clicked(move |_| store().remove(index));
                     row.add_suffix(&remove);
@@ -678,6 +776,31 @@ mod tests {
         assert_eq!(d.items().len(), 1);
         d.remove(0);
         assert_eq!(d.items().len(), 1, "a running download stays");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pauses_and_fails_stay_unfinished() {
+        let dir = std::env::temp_dir().join(format!("splash-download-pause-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("browser.sqlite");
+        let d = Downloads::at(&path);
+        d.start(1, "https://example.com/a.iso", Path::new("/nowhere/a.iso"), 4000);
+        d.start(2, "https://example.com/b.iso", Path::new("/nowhere/b.iso"), 4000);
+        d.progress(&progress(1, 1000, 4000, DownloadState::Paused));
+        d.progress(&progress(2, 2000, 4000, DownloadState::Failed("The connection was lost".into())));
+        assert_eq!(status(&d.item(1).unwrap()), format!("Paused — {} of {}", size(1000), size(4000)));
+        assert_eq!(status(&d.item(2).unwrap()), "Failed: The connection was lost");
+        // a failed one goes on when the engine resumes it
+        d.progress(&progress(2, 2500, 4000, DownloadState::Running));
+        assert_eq!(d.item(2).unwrap().state, State::Running);
+        d.clear();
+        assert_eq!(d.items().len(), 2, "unfinished ones stay on Clear List");
+        // the browser quits: paused stays paused, running can go on later
+        let again = Downloads::at(&path);
+        let states: Vec<State> = again.items().iter().map(|i| i.state).collect();
+        assert_eq!(states, [State::Failed, State::Paused]);
+        assert_eq!(again.items()[0].error, "The browser was closed");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

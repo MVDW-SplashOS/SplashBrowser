@@ -51,8 +51,8 @@ pub use adblock::{set_blocker, set_content_blocking};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
 pub use devtools::{DevTools, ListenerId};
 pub use downloads::{
-    DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
-    set_download_observer, set_scheme_handler,
+    DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, continue_download, pause_download,
+    resume_download, set_download_handler, set_download_observer, set_scheme_handler,
 };
 pub use extension_tabs::{post_host_message, query_host, set_host_handler};
 pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
@@ -61,7 +61,7 @@ pub use menu::{ContextMenu, Media, MediaKind};
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
 pub use prompts::{
     JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, reset_site_permissions, set_prompts,
-    site_permissions,
+    set_site_permission, site_permissions,
 };
 pub use runtime::{Config, Runtime, run_subprocess};
 pub use security::{Certificate, Security};

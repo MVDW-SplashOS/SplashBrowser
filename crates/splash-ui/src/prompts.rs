@@ -197,8 +197,9 @@ pub(crate) fn describe(p: Permission) -> (&'static str, &'static str) {
     }
 }
 
-/// The request on screen: its id, popover, and the request until answered.
-type Shown = (u64, gtk::Popover, Rc<RefCell<Option<PermissionRequest>>>);
+/// The request on screen: its id, dialog (none while it waits for its tab
+/// to show), and the request until answered.
+type Shown = (u64, Option<adw::AlertDialog>, Rc<RefCell<Option<PermissionRequest>>>);
 
 /// Remembered camera, microphone and screen answers: (origin, permission
 /// key) → allowed; private sessions apart and never written down.
@@ -272,6 +273,31 @@ pub(crate) fn remembered_for(private: bool, origin: &str) -> Vec<(Permission, bo
     })
 }
 
+/// Everything the page's site was allowed or refused: Chromium's answers
+/// and the camera, microphone and screen answers the browser keeps.
+pub(crate) fn site_answers(view: &WebView) -> Vec<(Permission, bool)> {
+    let origin = crate::site_info::origin_of(&view.uri());
+    let mut list = splash_engine::site_permissions(view);
+    for (p, allowed) in remembered_for(view.is_private(), &origin) {
+        list.retain(|(q, _)| *q != p);
+        list.push((p, allowed));
+    }
+    list
+}
+
+/// Allows or blocks one of them.
+pub(crate) fn set_answer(view: &WebView, p: Permission, allowed: bool) {
+    if !splash_engine::set_site_permission(view, p, allowed) {
+        remember(view, &crate::site_info::origin_of(&view.uri()), &[p], allowed);
+    }
+}
+
+/// Forgets all of them: the site asks again.
+pub(crate) fn reset_answers(view: &WebView) {
+    splash_engine::reset_site_permissions(view);
+    forget_site(view.is_private(), &crate::site_info::origin_of(&view.uri()));
+}
+
 /// Forgets them: the site asks again.
 pub(crate) fn forget_site(private: bool, origin: &str) {
     answers(private).with_borrow_mut(|a| a.retain(|(o, _), _| o != origin));
@@ -305,7 +331,7 @@ fn next() {
     let held = Rc::new(RefCell::new(Some(request)));
     // reserved meanwhile, so nothing else comes first
     let id = held.borrow().as_ref().map(|r| r.id).unwrap_or_default();
-    SHOWN.with_borrow_mut(|s| *s = Some((id, gtk::Popover::new(), held.clone())));
+    SHOWN.with_borrow_mut(|s| *s = Some((id, None, held.clone())));
     let w = view.downgrade();
     let h = held.clone();
     when_shown(&view, move || match (w.upgrade(), h.borrow().is_some()) {
@@ -320,104 +346,67 @@ fn next() {
     });
 }
 
+/// Asks in a dialog over the page's window, as adding an extension does.
 fn show_prompt(view: &WebView, held: Rc<RefCell<Option<PermissionRequest>>>) {
-    let Some(window) = view.root().and_downcast::<gtk::Window>() else {
+    if view.root().is_none() {
         if let Some(r) = held.borrow_mut().take() {
             r.dismiss();
         }
         SHOWN.with_borrow_mut(|s| *s = None);
         return next();
-    };
-    let Some(inner) = crate::extension_host::window_of(&window) else {
-        if let Some(r) = held.borrow_mut().take() {
-            r.dismiss();
-        }
-        SHOWN.with_borrow_mut(|s| *s = None);
-        return next();
-    };
-    let entry = inner.address_entry().clone();
+    }
     let (origin, permissions, id) = {
         let r = held.borrow();
         let r = r.as_ref().expect("request");
         (r.origin.clone(), r.permissions.clone(), r.id)
     };
-    let list = gtk::Box::builder()
-        .orientation(gtk::Orientation::Vertical)
-        .spacing(10)
-        .margin_top(6)
-        .margin_bottom(6)
-        .margin_start(6)
-        .margin_end(6)
-        .width_request(300)
-        .build();
-    list.append(
-        &gtk::Label::builder()
-            .label(format!("{} wants to", site_name(&origin)))
-            .xalign(0.0)
-            .wrap(true)
-            .css_classes(["heading"])
-            .build(),
-    );
+    let site = site_name(&origin);
+    let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     for p in &permissions {
         let (icon, text) = describe(*p);
-        let row = gtk::Box::builder().spacing(10).build();
-        row.append(&gtk::Image::from_icon_name(icon));
-        row.append(&gtk::Label::builder().label(text).xalign(0.0).wrap(true).build());
+        let row = adw::ActionRow::builder().title(text).build();
+        row.add_prefix(&gtk::Image::from_icon_name(icon));
         list.append(&row);
     }
-    let buttons = gtk::Box::builder().spacing(6).halign(gtk::Align::End).margin_top(4).build();
-    let block = gtk::Button::with_label("Block");
-    let allow = gtk::Button::builder().label("Allow").css_classes(["suggested-action"]).build();
-    buttons.append(&block);
-    buttons.append(&allow);
-    list.append(&buttons);
-    let popover = gtk::Popover::builder().child(&list).position(gtk::PositionType::Bottom).build();
-    popover.set_parent(&entry);
-    let rect = entry.icon_area(gtk::EntryIconPosition::Primary);
-    let rect = if rect.width() > 0 { rect } else { gtk::gdk::Rectangle::new(12, 0, 16, entry.height()) };
-    popover.set_pointing_to(Some(&rect));
-    SHOWN.with_borrow_mut(|s| *s = Some((id, popover.clone(), held.clone())));
-    let answer = {
-        let (held, view, origin, permissions) = (held.clone(), view.downgrade(), origin.clone(), permissions.clone());
-        move |allowed: bool| {
-            let Some(request) = held.borrow_mut().take() else { return };
-            if let Some(view) = view.upgrade()
-                && request.is_media()
-            {
-                remember(&view, &origin, &permissions, allowed);
+    let dialog = adw::AlertDialog::builder()
+        .heading(format!("Allow {site}?"))
+        .body(format!("{site} wants to:"))
+        .extra_child(&list)
+        .build();
+    dialog.add_responses(&[("block", "Block"), ("allow", "Allow")]);
+    dialog.set_response_appearance("allow", adw::ResponseAppearance::Suggested);
+    dialog.set_default_response(Some("allow"));
+    // Escape: not now (the site may ask again)
+    dialog.set_close_response("dismiss");
+    SHOWN.with_borrow_mut(|s| *s = Some((id, Some(dialog.clone()), held.clone())));
+    let view_weak = view.downgrade();
+    dialog.connect_response(None, move |_, response| {
+        if let Some(request) = held.borrow_mut().take() {
+            match response {
+                "allow" | "block" => {
+                    let allowed = response == "allow";
+                    if let Some(view) = view_weak.upgrade()
+                        && request.is_media()
+                    {
+                        remember(&view, &origin, &permissions, allowed);
+                    }
+                    log::info!("{origin}: {} {:?}", if allowed { "allowed" } else { "blocked" }, permissions);
+                    if allowed { request.allow() } else { request.block() }
+                }
+                _ => request.dismiss(),
             }
-            log::info!("{origin}: {} {:?}", if allowed { "allowed" } else { "blocked" }, permissions);
-            if allowed { request.allow() } else { request.block() }
-        }
-    };
-    let (a, p) = (answer.clone(), popover.downgrade());
-    allow.connect_clicked(move |_| {
-        a(true);
-        if let Some(p) = p.upgrade() {
-            p.popdown();
         }
     });
-    let p = popover.downgrade();
-    block.connect_clicked(move |_| {
-        answer(false);
-        if let Some(p) = p.upgrade() {
-            p.popdown();
-        }
-    });
-    popover.connect_closed(move |p| {
-        // closed without an answer: not now
-        if let Some(r) = held.borrow_mut().take() {
-            r.dismiss();
-        }
-        SHOWN.with_borrow_mut(|s| *s = None);
-        let p = p.clone();
-        glib::idle_add_local_once(move || {
-            p.unparent();
-            next();
+    // however it closes (answered, Escape, the page took it back)
+    dialog.connect_closed(move |_| {
+        SHOWN.with_borrow_mut(|s| {
+            if s.as_ref().is_some_and(|(i, ..)| *i == id) {
+                *s = None;
+            }
         });
+        glib::idle_add_local_once(next);
     });
-    popover.popup();
-    allow.grab_focus();
+    dialog.present(Some(view));
 }
 
 /// Chromium took a prompt back (the page left).
@@ -426,12 +415,14 @@ fn withdrawn(id: u64) {
     if let Some((_, r)) = queued {
         return r.forget();
     }
-    let shown = SHOWN.with_borrow(|s| s.as_ref().filter(|(i, ..)| *i == id).map(|(_, p, h)| (p.clone(), h.clone())));
-    if let Some((popover, held)) = shown {
+    let shown = SHOWN.with_borrow(|s| s.as_ref().filter(|(i, ..)| *i == id).map(|(_, d, h)| (d.clone(), h.clone())));
+    if let Some((dialog, held)) = shown {
         if let Some(r) = held.borrow_mut().take() {
             r.forget();
         }
-        popover.popdown();
+        if let Some(dialog) = dialog {
+            dialog.force_close();
+        }
     }
 }
 

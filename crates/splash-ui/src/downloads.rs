@@ -2,7 +2,8 @@
 //! app and repo): its rules say where a file goes and whether to ask, its
 //! window lists the downloads, and it fetches videos with yt-dlp. The
 //! browser does the downloading of ordinary files itself and reports the
-//! progress (Track, Progress), and stops when Downloads sends Cancel.
+//! progress (Track, Progress), and stops, pauses and goes on when
+//! Downloads sends Cancel, Pause and Resume.
 //!
 //! Torrents and Usenet are Downloads' too: a magnet link a page goes to,
 //! and a .torrent or .nzb file the browser fetched (into its cache, with
@@ -63,7 +64,7 @@ struct Tracked {
 
 thread_local! {
     static STATE: RefCell<Tracked> = RefCell::default();
-    static CANCEL_SUB: RefCell<Option<gio::SignalSubscriptionId>> = const { RefCell::new(None) };
+    static SUBSCRIPTIONS: RefCell<Vec<gio::SignalSubscriptionId>> = const { RefCell::new(Vec::new()) };
 }
 
 fn bus() -> Option<gio::DBusConnection> {
@@ -122,25 +123,64 @@ pub fn install() {
         true
     });
     if let Some(conn) = bus().filter(|_| !local()) {
-        let id = conn.signal_subscribe(
-            Some(NAME),
-            Some(IFACE),
-            Some("Cancel"),
-            Some(PATH),
-            None,
-            gio::DBusSignalFlags::NONE,
-            |_, _, _, _, _, args| {
+        let subscribe = |signal: &str, f: fn(&glib::Variant)| {
+            conn.signal_subscribe(
+                Some(NAME),
+                Some(IFACE),
+                Some(signal),
+                Some(PATH),
+                None,
+                gio::DBusSignalFlags::NONE,
+                move |_, _, _, _, _, args| f(args),
+            )
+        };
+        let ids = vec![
+            subscribe("Cancel", |args| {
                 let Some((job,)) = args.get::<(String,)>() else { return };
-                let engine =
-                    STATE.with_borrow(|s| s.jobs.iter().find(|(_, j)| j.as_deref() == Some(&job)).map(|(e, _)| *e));
-                if let Some(id) = engine {
+                if let Some(id) = engine_id(&job) {
                     log::info!("download {id}: cancelled in Downloads");
                     splash_engine::cancel_download(id);
                 }
-            },
-        );
-        CANCEL_SUB.with_borrow_mut(|s| *s = Some(id));
+            }),
+            subscribe("Pause", |args| {
+                let Some((job,)) = args.get::<(String,)>() else { return };
+                if let Some(id) = engine_id(&job) {
+                    log::info!("download {id}: paused in Downloads");
+                    splash_engine::pause_download(id);
+                }
+            }),
+            subscribe("Resume", |args| {
+                let Some((job, url, path, total)) = args.get::<(String, String, String, i64)>() else { return };
+                resume_job(&job, &url, Path::new(&path), total);
+            }),
+        ];
+        SUBSCRIPTIONS.with_borrow_mut(|s| *s = ids);
     }
+}
+
+/// The engine's download for Downloads' job.
+fn engine_id(job: &str) -> Option<u32> {
+    STATE.with_borrow(|s| s.jobs.iter().find(|(_, j)| j.as_deref() == Some(job)).map(|(e, _)| *e))
+}
+
+/// Downloads' Resume (or Try Again): go on with the download, also one
+/// from an earlier run of the browser (asking the server for the rest).
+fn resume_job(job: &str, url: &str, path: &Path, total: i64) {
+    if let Some(id) = engine_id(job)
+        && splash_engine::resume_download(id)
+    {
+        log::info!("download {id}: resumed in Downloads");
+        return;
+    }
+    if url.is_empty() || !path.is_absolute() {
+        return;
+    }
+    let id = splash_engine::continue_download(url, path, total);
+    log::info!("download {id}: going on with {} for Downloads", path.display());
+    STATE.with_borrow_mut(|s| {
+        s.jobs.retain(|_, j| j.as_deref() != Some(job));
+        s.jobs.insert(id, Some(job.to_string()));
+    });
 }
 
 /// Open `address` (a magnet link, a file's path) in Downloads' New Download.
@@ -337,7 +377,7 @@ fn on_progress(p: &DownloadProgress) {
         return crate::download_list::store().progress(p);
     }
     if let Some(path) = STATE.with_borrow(|s| s.torrents.get(&p.id).cloned()) {
-        if p.state != DownloadState::Running {
+        if p.state.is_final() || matches!(p.state, DownloadState::Failed(_)) {
             STATE.with_borrow_mut(|s| s.torrents.remove(&p.id));
             match &p.state {
                 DownloadState::Done => open_in_downloads(&path.display().to_string()),
@@ -357,24 +397,27 @@ fn on_progress(p: &DownloadProgress) {
         }
         s.jobs.get(&p.id).cloned().flatten()
     });
-    let finished = p.state != DownloadState::Running;
+    // a failed one stays known: Downloads can ask to go on with it
+    let finished = p.state.is_final();
+    let changed = p.state != DownloadState::Running;
     let Some(job) = job else {
         // Track has not answered (or Downloads is missing): keep the newest
         STATE.with_borrow_mut(|s| s.pending.insert(p.id, p.clone()));
-        if finished {
+        if changed {
             log::info!("download {}: {:?}", p.id, p.state);
         }
         return;
     };
     // at most four reports a second, and always the last
     let now = Instant::now();
-    let send = finished
-        || STATE.with_borrow(|s| s.last_sent.get(&p.id).is_none_or(|t| now - *t >= Duration::from_millis(250)));
+    let send =
+        changed || STATE.with_borrow(|s| s.last_sent.get(&p.id).is_none_or(|t| now - *t >= Duration::from_millis(250)));
     if !send {
         return;
     }
     let state = match &p.state {
         DownloadState::Running => "running",
+        DownloadState::Paused => "paused",
         DownloadState::Done => "done",
         DownloadState::Failed(_) => "failed",
         DownloadState::Cancelled => "cancelled",
@@ -388,7 +431,7 @@ fn on_progress(p: &DownloadProgress) {
             s.path_of.remove(&p.id);
         }
     });
-    if finished {
+    if changed {
         log::info!("download {}: {state}", p.id);
     }
     call("Progress", (job.as_str(), p.received, p.total, p.speed, state).to_variant(), |r| {

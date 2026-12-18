@@ -473,6 +473,19 @@ pub fn site_permissions(view: &WebView) -> Vec<(Permission, bool)> {
         .collect()
 }
 
+/// Allows or blocks one of the answers Chromium keeps (not camera,
+/// microphone or screen: the browser keeps those). False: not one of those.
+pub fn set_site_permission(view: &WebView, permission: Permission, allowed: bool) -> bool {
+    let (Some(context), Some(kind)) = (view.cef_host().and_then(|h| h.request_context()), content_setting(permission))
+    else {
+        return false;
+    };
+    let url = CefString::from(view.uri().as_str());
+    let value = if allowed { ContentSettingValues::ALLOW } else { ContentSettingValues::BLOCK };
+    context.set_content_setting(Some(&url), Some(&url), kind, value);
+    true
+}
+
 /// Forgets them: the site asks again.
 pub fn reset_site_permissions(view: &WebView) {
     let Some(context) = view.cef_host().and_then(|h| h.request_context()) else { return };

@@ -156,8 +156,17 @@ Downloads are SplashOS Downloads' job
 ([SplashDownloads](https://github.com/MVDW-SplashOS/SplashDownloads), the D-Bus
 service `com.splashos.Downloads`). Its rules say where a file goes and whether
 to ask. The browser downloads the file itself and reports its progress there,
-and stops it when the user cancels it there
+and stops, pauses or resumes it when the user says so there
 (`crates/splash-ui/src/downloads.rs`).
+
+A download pauses and resumes (CEF's own pause), and one that fails goes on
+from where it stopped (Chromium resumes it with a range request). One cut off
+by closing the browser goes on too: Chromium deletes unfinished files at
+startup, so the engine keeps a hard link to each (listed in
+`Splash Unfinished Downloads` in the profile) and puts it back afterwards;
+the rest is fetched with a `Range` request of its own and appended, or
+fetched again when the server has a different file
+(`crates/splash-engine/src/downloads.rs`).
 
 `Ctrl+S` (menu: Save Page…) asks Downloads what the page can be saved as and
 shows the save dialog with that choice: *Video* and *Audio Only* on video
@@ -173,8 +182,9 @@ cache (with the page's cookies) and opened there the same way.
 Not on SplashOS the browser handles downloads itself
 (`download_list.rs`): files go to the folder of its Settings (the Downloads
 folder by default), its Downloads dialog lists them (`Ctrl+Shift+Y`, and a
-toolbar button once something downloads) with progress, Cancel, Open and
-Show in Folder, kept in the browser's database (below).
+toolbar button once something downloads) with progress, Pause/Resume,
+Cancel, Try Again, Open and Show in Folder, kept in the browser's database
+(below).
 Magnet links go to the system's torrent app, and `.torrent` files download
 like any other file.
 
@@ -255,12 +265,12 @@ opens in a new tab, as Chromium does.
 What pages ask (`prompts.rs`, through the engine's `set_prompts`) shows as in
 Chrome: `alert`, `confirm`, `prompt` and "Leave site?" as dialogs over the
 tab, headed with the site's name (a background tab's waits until it is in
-front); permission requests as a popover from the address bar, one at a
-time, Block or Allow (closing it is "not now"). Chromium keeps the answers
+front); permission requests as a dialog over the tab (like adding an
+extension), one at a time, Block or Allow (Escape is "not now"). Chromium keeps the answers
 per site; camera, microphone and screen answers it does not keep, so the
 browser does (`site_permissions` in the database; a private or Tor window's
-until the browser closes). The site information popover lists a site's
-answers, with Reset Permissions.
+until the browser closes). Site Settings (below) lists a site's answers, to
+switch them, with Reset Permissions.
 
 ### Content blocking data
 
@@ -302,18 +312,19 @@ message). A download that fails, or isn't what it should be, leaves the old
 copy in place. `SPLASH_NO_LIST_UPDATES` turns this off. The package's own
 copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 
-### Shields
+### Site Settings
 
-A shield at the end of the address bar (as in Brave) opens a menu for the
-page's site: content blocking, cookie banner blocking and the paywall
-bypass, each on or off for that site (the page loads again), "Report a
-Broken Site" and the Settings. A site's choice holds for its subdomains
+A button at the end of the address bar opens the page's site's settings:
+its tweaks (content blocking, cookie banner blocking and the paywall
+bypass, each on or off for that site; the page loads again), its
+permissions (each answer it was given, to switch), Reset Permissions,
+"Report a Broken Site" and the Settings (`shields.rs`). A site's choice holds for its subdomains
 and for everything on its pages (frames, requests), and is kept in the
 database (`site_shields`); in private and Tor windows it holds until the
-browser closes. The shield is an outline while something is off. A report
+browser closes. Its tooltip says so while a tweak is off. A report
 opens a new issue on this repository, filled in with the site (the whole
-address only if asked), the site's shields and the browser's version; the
-user reads and sends it, nothing is sent before that. A feature off in
+address only if asked), the site's tweaks and the browser's version; the
+user reads and sends it, nothing is sent before that. A tweak off in
 Settings is off in the menu too.
 
 ### Cookie banners
@@ -427,7 +438,6 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
 - DevTools has Elements, Console and Network, not Chrome's Sources
   (debugger), Performance, Memory or Application panels; styles are shown,
   not edited.
-- Downloads: no pause/resume, and an interrupted download starts over.
 - Content blocking: no procedural cosmetic filters, and uBO's isolated-world
   scriptlets run in the page's world (see `spikes/adblock`).
 
