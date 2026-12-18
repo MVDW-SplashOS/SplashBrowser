@@ -192,27 +192,33 @@ impl History {
         }
         let typed = query.trim().to_lowercase();
         let now = now();
-        let mut found: Vec<(f64, &Entry)> = Vec::new();
+        // the best `limit`, smallest score first
+        let mut found: Vec<(f64, usize)> = Vec::with_capacity(limit + 1);
         let entries = self.0.entries.borrow();
-        for e in entries.iter() {
-            let url = e.url.to_lowercase();
-            let title = e.title.to_lowercase();
-            if !words.iter().all(|w| url.contains(w.as_str()) || title.contains(w.as_str())) {
+        for (i, e) in entries.iter().enumerate() {
+            if !words.iter().all(|w| contains_ci(&e.url, w) || contains_ci(&e.title, w)) {
                 continue;
             }
             let days = (now - e.last).max(0) as f64 / 86_400.0;
             let mut score = (1.0 + e.visits as f64).ln() + 2.0 / (1.0 + days);
-            if bare(&url).starts_with(&typed) {
+            let b = bare(&e.url);
+            if starts_ci(b, &typed) {
                 score += 10.0;
                 // the site itself before its pages
-                score += 2.0 / (1.0 + bare(&url).trim_end_matches('/').matches('/').count() as f64);
-            } else if title.starts_with(&typed) {
+                score += 2.0 / (1.0 + b.trim_end_matches('/').matches('/').count() as f64);
+            } else if starts_ci(&e.title, &typed) {
                 score += 3.0;
             }
-            found.push((score, e));
+            if found.len() == limit && found.first().is_some_and(|f| f.0 >= score) {
+                continue;
+            }
+            let at = found.partition_point(|f| f.0 < score);
+            found.insert(at, (score, i));
+            if found.len() > limit {
+                found.remove(0);
+            }
         }
-        found.sort_by(|a, b| b.0.total_cmp(&a.0));
-        found.into_iter().take(limit).map(|(_, e)| e.clone()).collect()
+        found.iter().rev().map(|&(_, i)| entries[i].clone()).collect()
     }
 
     /// Completes `typed` to the address of a visited site, Chrome's way:
@@ -223,21 +229,7 @@ impl History {
             return None;
         }
         let entries = self.0.entries.borrow();
-        let mut best: Option<(u32, String)> = None;
-        for e in entries.iter() {
-            let b = bare(&e.url);
-            let Some(host_end) = b.find('/').or(Some(b.len())) else { continue };
-            // complete to the site, or to the page when more was typed
-            let candidate = if t.len() <= host_end { format!("{}/", &b[..host_end]) } else { b.to_string() };
-            if candidate.to_lowercase().starts_with(&t) && candidate.len() > t.len() {
-                let visits =
-                    entries.iter().filter(|x| bare(&x.url).starts_with(candidate.trim_end_matches('/'))).count();
-                if best.as_ref().is_none_or(|(v, _)| (visits as u32) > *v) {
-                    best = Some((visits as u32, candidate));
-                }
-            }
-        }
-        best.map(|(_, c)| format!("{typed}{}", &c[typed.len()..]))
+        complete_in(entries.iter().map(|e| bare(&e.url)), &t).map(|c| format!("{typed}{}", &c[typed.len()..]))
     }
 
     /// Adds another browser's visits (url, title, unix time); a visit that is
@@ -348,6 +340,84 @@ fn import_json(db: &Connection, text: &str) {
 }
 
 /// An address without its scheme and "www.".
+/// Whether `hay` contains `needle` (lowercase), ignoring case, without
+/// copying `hay` (search runs over all of history on every key).
+fn contains_ci(hay: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if !hay.is_ascii() || !needle.is_ascii() {
+        return hay.to_lowercase().contains(needle);
+    }
+    let (h, n) = (hay.as_bytes(), needle.as_bytes());
+    h.windows(n.len()).any(|w| w.eq_ignore_ascii_case(n))
+}
+
+/// Whether `hay` starts with `prefix` (lowercase), ignoring case.
+fn starts_ci(hay: &str, prefix: &str) -> bool {
+    match hay.get(..prefix.len()) {
+        Some(p) if hay.is_ascii() => p.eq_ignore_ascii_case(prefix),
+        _ => hay.to_lowercase().starts_with(prefix),
+    }
+}
+
+/// [`History::complete`] over the visited addresses (bare, newest first)
+/// for `t` (lowercase): the site (or page) starting with `t` that has the
+/// most visits under it. One sort, so a long history (an imported one)
+/// doesn't make typing wait.
+fn complete_in<'a>(addresses: impl Iterator<Item = &'a str>, t: &str) -> Option<String> {
+    // only addresses starting with what was typed can be or count for a candidate
+    let starts = |b: &str| b.get(..t.len()).is_some_and(|p| p.eq_ignore_ascii_case(t));
+    let near: Vec<&str> = addresses.filter(|b| starts(b)).collect();
+    let host = |b: &'a str| &b[..b.find('/').unwrap_or(b.len())];
+    if near.iter().all(|b| t.len() <= host(b).len()) {
+        // a site is being typed: its visits are those of its pages
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut order = Vec::new();
+        for &b in &near {
+            let n = counts.entry(host(b)).or_insert(0);
+            if *n == 0 {
+                order.push(host(b));
+            }
+            *n += 1;
+        }
+        let mut best: Option<(usize, &str)> = None;
+        for h in order {
+            let candidate = format!("{h}/");
+            if candidate.len() > t.len() && starts_ci(&candidate, t) && best.is_none_or(|(v, _)| counts[h] > v) {
+                best = Some((counts[h], h));
+            }
+        }
+        return best.map(|(_, h)| format!("{h}/"));
+    }
+    let mut sorted = near.clone();
+    sorted.sort_unstable();
+    let under = |prefix: &str| {
+        let from = sorted.partition_point(|x| *x < prefix);
+        sorted[from..].partition_point(|x| x.starts_with(prefix))
+    };
+    let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
+    let mut best: Option<(usize, String)> = None;
+    for b in near {
+        let host_end = b.find('/').unwrap_or(b.len());
+        // complete to the site, or to the page when more was typed
+        let site = t.len() <= host_end;
+        let key = if site { &b[..host_end] } else { b };
+        if !seen.insert(key) {
+            continue;
+        }
+        let candidate = if site { format!("{key}/") } else { key.to_string() };
+        if candidate.len() <= t.len() || !starts_ci(&candidate, t) {
+            continue;
+        }
+        let visits = under(candidate.trim_end_matches('/'));
+        if best.as_ref().is_none_or(|(v, _)| visits > *v) {
+            best = Some((visits, candidate));
+        }
+    }
+    best.map(|(_, c)| c)
+}
+
 pub fn bare(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     rest.strip_prefix("www.").unwrap_or(rest)
@@ -532,6 +602,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("browser.sqlite")
+    }
+
+    #[test]
+    fn completes_a_long_history_quickly() {
+        let mut urls: Vec<String> = (0..200_000).map(|i| format!("https://www.youtube.com/watch?v={i}")).collect();
+        urls.extend((0..1000).map(|i| format!("https://youtu{i}.example/")));
+        let start = std::time::Instant::now();
+        let got = complete_in(urls.iter().map(|u| bare(u)), "you");
+        assert_eq!(got.as_deref(), Some("youtube.com/"));
+        let got = complete_in(urls.iter().map(|u| bare(u)), "youtube.com/watch?v=1999");
+        assert_eq!(got.as_deref(), Some("youtube.com/watch?v=19990"));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn searches_a_long_history_quickly() {
+        let h = History::at(&temp());
+        *h.0.entries.borrow_mut() = (0..200_000)
+            .map(|i| Entry {
+                url: format!("https://www.youtube.com/watch?v={i}"),
+                title: format!("Video number {i} - YouTube"),
+                visits: 1,
+                last: i,
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        assert_eq!(h.search("youtube", 8).len(), 8);
+        eprintln!("search: {:?}", start.elapsed());
+        assert_eq!(h.complete("youtube").as_deref(), Some("youtube.com/"));
+        eprintln!("search + complete: {:?}", start.elapsed());
+        assert!(start.elapsed() < std::time::Duration::from_secs(2), "{:?}", start.elapsed());
     }
 
     #[test]
