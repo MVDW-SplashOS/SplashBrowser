@@ -31,24 +31,31 @@ pub fn install() {
     splash_engine::set_file_chooser(|view, request| show(view.as_ref(), request));
 }
 
-/// The filter for what the page accepts (`image/*`, `.pdf`), if it says.
-pub fn filter(accept: &[String]) -> Option<gtk::FileFilter> {
-    let filter = gtk::FileFilter::new();
-    let mut any = false;
-    for a in accept.iter().map(|a| a.trim()).filter(|a| !a.is_empty()) {
-        if let Some(ext) = a.strip_prefix('.') {
-            filter.add_suffix(ext);
+/// What the page accepts (`image/*`, `.pdf`): (MIME types, extensions).
+fn accepted(accept: &[String]) -> (Vec<&str>, Vec<&str>) {
+    let mut mimes = Vec::new();
+    let mut suffixes = Vec::new();
+    for a in accept.iter().map(|a| a.trim()) {
+        if let Some(ext) = a.strip_prefix('.').filter(|e| !e.is_empty()) {
+            suffixes.push(ext);
         } else if a.contains('/') {
-            filter.add_mime_type(a);
-        } else {
-            continue;
+            mimes.push(a);
         }
-        any = true;
     }
-    any.then(|| {
-        filter.set_name(Some("Accepted Files"));
-        filter
-    })
+    (mimes, suffixes)
+}
+
+/// The filter for what the page accepts, if it says.
+pub fn filter(accept: &[String]) -> Option<gtk::FileFilter> {
+    let (mimes, suffixes) = accepted(accept);
+    if mimes.is_empty() && suffixes.is_empty() {
+        return None;
+    }
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("Accepted Files"));
+    mimes.iter().for_each(|m| filter.add_mime_type(m));
+    suffixes.iter().for_each(|e| filter.add_suffix(e));
+    Some(filter)
 }
 
 fn show(view: Option<&WebView>, request: FileChooserRequest) {
@@ -104,8 +111,9 @@ fn show(view: Option<&WebView>, request: FileChooserRequest) {
 mod tests {
     #[test]
     fn accepts() {
-        assert!(super::filter(&[]).is_none());
-        assert!(super::filter(&["".into(), "nonsense".into()]).is_none());
-        assert!(super::filter(&["image/*".into(), ".pdf".into()]).is_some());
+        let list = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::accepted(&[]), (vec![], vec![]));
+        assert_eq!(super::accepted(&list(&["", ".", "nonsense"])), (vec![], vec![]));
+        assert_eq!(super::accepted(&list(&["image/*", " .pdf"])), (vec!["image/*"], vec!["pdf"]));
     }
 }
