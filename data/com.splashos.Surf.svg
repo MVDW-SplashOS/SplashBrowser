@@ -1,28 +1,111 @@
-<?xml version="1.0" encoding="UTF-8"?>
-<!-- Surf: a surfboard riding a breaking wave, with spray off its tail. -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-<defs>
-<linearGradient id="back" x1="110" y1="50" x2="330" y2="470" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#a3d4fd"/><stop offset="0.55" stop-color="#52abfd"/><stop offset="1" stop-color="#1382f8"/></linearGradient>
-<linearGradient id="lip" x1="300" y1="60" x2="470" y2="260" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#cfe9ff"/><stop offset="1" stop-color="#6fb9fd"/></linearGradient>
-<linearGradient id="front" x1="40" y1="330" x2="480" y2="470" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#0063d9"/><stop offset="1" stop-color="#2492fc"/></linearGradient>
-<linearGradient id="board" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfe7fe"/></linearGradient>
-<linearGradient id="drop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#cfe7fe"/></linearGradient>
-<linearGradient id="rail" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0e79f4"/><stop offset="1" stop-color="#389cfe"/></linearGradient>
-</defs>
-<!-- the wave: rises from the left and throws its lip over to the right -->
-<path fill="url(#back)" d="M44 440 C36 270 128 112 290 76 C380 56 460 92 476 166 C486 214 456 252 416 250 C380 248 372 214 340 206 C276 190 222 240 212 310 C206 352 214 400 236 440 Z"/>
-<!-- the lip's lighter top, falling forward -->
-<path fill="url(#lip)" d="M290 76 C380 56 460 92 476 166 C486 214 456 252 416 250 C446 236 456 200 440 168 C420 126 362 104 300 112 C250 118 200 146 164 186 C190 130 236 88 290 76 Z"/>
-<!-- the water in front, the board rides its edge -->
-<path fill="url(#front)" d="M44 440 C70 390 130 372 200 372 C290 372 390 340 480 300 C484 380 446 440 380 450 C300 462 140 462 44 440 Z"/>
-<!-- the board -->
-<g transform="rotate(-22 318 330)">
-<path fill="url(#rail)" d="M166 336 C166 312 270 304 390 310 C448 313 480 324 480 336 C480 348 448 360 390 363 C270 369 166 360 166 336 Z"/>
-<path fill="url(#board)" d="M168 330 C168 306 270 298 390 304 C446 307 478 318 478 330 C478 342 446 353 390 356 C270 362 168 354 168 330 Z"/>
-<path fill="#2a92fa" d="M192 330 C192 327.5 320 326 460 330 C320 334 192 332.5 192 330 Z"/>
-</g>
-<!-- spray off the tail -->
-<ellipse cx="146" cy="352" rx="16" ry="14" fill="url(#drop)"/>
-<ellipse cx="118" cy="318" rx="10" ry="9" fill="url(#drop)"/>
-<circle cx="102" cy="290" r="6" fill="url(#drop)"/>
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Surf: a surfer riding a wave, on a tile in SplashOS's blues. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="1.3 -220.9 978 978" width="512" height="512">
+  <defs>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="481.478" cy="144.42" r="56" id="gradient-0" gradientTransform="matrix(2.359939, 1.291464, -1.128316, 2.061806, -481.835743, -779.621751)">
+      <stop offset="0" style="stop-color: rgb(255, 255, 255);"/>
+      <stop offset="1" style="stop-color: #84bdf8;"/>
+    </radialGradient>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="482.122" cy="241.427" r="209.881" id="gradient-1" gradientTransform="matrix(0.355558, 1.140117, -3.797895, 1.184421, 1258.123893, -564.733515)">
+      <stop offset="0" style="stop-color: rgb(255, 255, 255);"/>
+      <stop offset="1" style="stop-color: #84bdf8;"/>
+    </radialGradient>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="426.111" cy="393.42" r="69.563" id="gradient-2" gradientTransform="matrix(-1.061805, 2.437478, -1.115293, -0.485839, 1320.769062, -463.08604)">
+      <stop offset="0" style="stop-color: rgb(255, 255, 255);"/>
+      <stop offset="1" style="stop-color: #84bdf8;"/>
+    </radialGradient>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="78.101" cy="-66.373" r="489" id="gradient-4" gradientTransform="matrix(1.285069, 1.499346, -1.480417, 1.268844, -135.039459, -219.180008)">
+      <stop offset="0" style="stop-color: #6fb9fd;"/>
+      <stop offset="1" style="stop-color: #1382f8;"/>
+    </radialGradient>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="526.714" cy="493.725" r="261.896" id="gradient-3">
+      <stop offset="0" style="stop-color: #ffffff;"/>
+      <stop offset="1" style="stop-color: #84bdf8;"/>
+    </radialGradient>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="526.811" cy="505.236" r="261.951" id="gradient-5">
+      <stop offset="0" style="stop-color: #84bdf8;"/>
+      <stop offset="1" style="stop-color: #e6f3ff;"/>
+    </radialGradient>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="595.445" cy="-65.11" r="319.989" id="gradient-6" gradientTransform="matrix(-1.786265, 0.674097, -0.353073, -0.935596, 1742.724377, -448.007126)">
+      <stop offset="0" style="stop-color: #cfe9ff;"/>
+      <stop offset="1" style="stop-color: #7ec4fe;"/>
+    </radialGradient>
+    <radialGradient gradientUnits="userSpaceOnUse" cx="422.37" cy="303.643" r="349.455" id="gradient-7" gradientTransform="matrix(0.728581, 0.623338, -0.554178, 0.647745, 291.375294, -181.711525)">
+      <stop offset="0" style="stop-color: #0063d9;"/>
+      <stop offset="1" style="stop-color: #389cfe;"/>
+    </radialGradient>
+    <filter id="drop-shadow-filter-0" color-interpolation-filters="sRGB" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="16"/>
+      <feOffset dx="-9" dy="10"/>
+      <feComponentTransfer result="offsetblur">
+        <feFuncA id="spread-ctrl" type="linear" slope="1.64"/>
+      </feComponentTransfer>
+      <feFlood flood-color="rgba(0,40,110,0.26)"/>
+      <feComposite in2="offsetblur" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="drop-shadow-filter-1" color-interpolation-filters="sRGB" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+      <feOffset dx="-12" dy="-10"/>
+      <feComponentTransfer result="offsetblur">
+        <feFuncA id="spread-ctrl" type="linear" slope="1.34"/>
+      </feComponentTransfer>
+      <feFlood flood-color="rgba(0,40,110,0.26)"/>
+      <feComposite in2="offsetblur" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="drop-shadow-filter-2" color-interpolation-filters="sRGB" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+      <feOffset dx="-10" dy="-16"/>
+      <feComponentTransfer result="offsetblur">
+        <feFuncA id="spread-ctrl" type="linear" slope="1.44"/>
+      </feComponentTransfer>
+      <feFlood flood-color="rgba(0,40,110,0.26)"/>
+      <feComposite in2="offsetblur" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="drop-shadow-filter-4" color-interpolation-filters="sRGB" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="17"/>
+      <feOffset dx="10" dy="10"/>
+      <feComponentTransfer result="offsetblur">
+        <feFuncA id="spread-ctrl" type="linear" slope="1.64"/>
+      </feComponentTransfer>
+      <feFlood flood-color="rgba(0,40,110,0.26)"/>
+      <feComposite in2="offsetblur" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="drop-shadow-filter-5" color-interpolation-filters="sRGB" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="10"/>
+      <feOffset dx="10" dy="-25"/>
+      <feComponentTransfer result="offsetblur">
+        <feFuncA id="spread-ctrl" type="linear" slope="1"/>
+      </feComponentTransfer>
+      <feFlood flood-color="rgba(0,40,110,0.26)"/>
+      <feComposite in2="offsetblur" operator="in"/>
+      <feMerge>
+        <feMergeNode/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect x="1.308" y="-220.92" width="978" height="978" style="fill: url(&quot;#gradient-4&quot;);" rx="206.317" ry="206.317"/>
+  <ellipse style="fill: url(&quot;#gradient-0&quot;); paint-order: fill; filter: url(&quot;#drop-shadow-filter-1&quot;);" cx="516.402" cy="159.383" rx="56" ry="56"/>
+  <path style="fill: url(&quot;#gradient-7&quot;); filter: url(&quot;#drop-shadow-filter-0&quot;);" d="M 639.896 33.162 C 639.896 33.162 620.398 23.558 610.103 20.19 C 600.756 17.133 568.56 9.153 547.679 11.475 C 508.432 15.839 468.811 30.085 436.815 53.227 C 409.158 73.231 386.265 101.689 372.537 132.94 C 359.288 163.102 354.298 197.923 357.849 230.675 C 362.51 273.667 382.865 314.225 404.174 351.855 C 428.781 395.31 453.073 445.345 496.661 469.715 C 530.489 488.628 553.781 511.419 587.274 519.615 C 624.146 528.638 664.176 525.661 701.123 516.951 C 741.079 507.532 832.734 464.538 832.734 464.538 C 832.734 464.538 776.11 547.879 737.697 579.409 C 701.16 609.399 652.082 632.692 612.91 646.771 C 559.342 666.023 499.771 676.687 442.232 673.898 C 392.259 671.476 341.875 658.458 296.971 636.114 C 260.551 617.991 225.865 590.276 197.922 559.181 C 172.677 531.088 154.99 497.348 138.342 462.802 C 127.78 440.884 117.097 392.972 117.097 392.972 L 106.096 276.747 L 130.01 178.698 L 183.101 76.822 L 315.109 -10.705 C 315.109 -10.705 493.032 -48.968 493.511 -48.968 C 493.99 -48.968 663.782 -6.4 663.782 -6.4 L 639.896 33.162 Z"/>
+  <path style="fill: url(&quot;#gradient-5&quot;); filter: url(&quot;#drop-shadow-filter-4&quot;);" d="M 264.86 579.793 C 264.86 579.793 265.116 585.377 266.493 587.682 C 269.054 591.968 273.092 596.243 277.97 597.308 C 342.267 611.347 464.63 588.608 552.068 559.118 C 635.646 530.93 737.623 486.12 784.084 428.825 C 787.33 424.822 788.524 419.34 789.187 414.229 C 789.516 411.692 788.587 406.578 788.587 406.578 L 264.86 579.793 Z"/>
+  <path style="fill: url(&quot;#gradient-3&quot;);" d="M 350.942 524.096 C 324.25 536.388 281.129 559.003 273.614 566.432 C 269.615 570.385 263.172 575.577 264.956 580.909 C 267.237 587.725 284.932 589.028 284.932 589.028 C 284.932 589.028 326.993 592.065 347.812 589.626 C 430.998 579.88 518.541 557.118 591.708 529.227 C 637.723 511.686 688.777 488.825 732.146 459.713 C 752.551 446.016 772.103 434.152 785.39 415.22 C 787.176 412.675 789.898 409.272 788.581 406.456 C 786.991 403.057 776.303 402.744 769.961 402.461 C 743.492 401.282 719.67 406.531 691.07 412.157 C 628.478 424.469 574.08 441.442 507.112 464.916 C 433.115 490.853 401.507 500.81 350.942 524.096 Z"/>
+  <path style="fill: url(&quot;#gradient-2&quot;); filter: url(&quot;#drop-shadow-filter-5&quot;);" d="M 422.302 378.32 C 422.302 378.32 423.383 396.51 421.887 405.564 C 420.805 412.113 419.205 418.944 415.901 424.702 C 412.412 430.783 406.708 435.606 401.781 440.754 C 394.018 448.866 385.56 456.064 378.188 464.533 C 371.606 472.095 365.567 479.356 360.75 487.751 C 357.64 493.17 355.529 498.682 353.971 504.5 C 352.572 509.723 352.041 514.613 352.578 519.658 C 352.977 523.406 354.449 525.961 356.707 528.156 C 359.473 530.845 364.869 531.476 369.174 531.533 C 374.206 531.6 379.554 530.605 383.845 527.976 C 388.999 524.819 391.564 518.667 395.654 514.217 C 399.008 510.569 408.28 501.104 414.777 494.732 C 420.017 489.593 432.44 478.574 432.44 478.574 L 450.908 462.678 C 450.908 462.678 464.383 451.07 469.615 443.971 C 476.953 434.015 482.773 422.8 486.911 411.145 C 488.717 406.057 489.332 400.608 490.087 395.262 C 490.879 389.651 491.499 378.32 491.499 378.32 L 422.302 378.32 Z"/>
+  <path style="fill: url(&quot;#gradient-1&quot;); filter: url(&quot;#drop-shadow-filter-2&quot;);" d="M 345.703 266.786 C 332.316 278.051 319.718 289.655 311.495 305.099 C 305.01 317.279 295.683 334.214 303.688 345.453 C 307.565 350.896 314.244 350.758 320.582 348.639 C 340.534 341.969 351.613 318.491 369.124 306.831 C 382.546 297.893 395.881 290.279 411.179 285.18 C 417.298 283.14 429.968 280.732 429.968 280.732 C 429.968 280.732 424.479 292.128 422.115 297.989 C 418.626 306.638 414.522 314.842 412.588 323.965 C 411.282 330.126 409.679 338.829 409.732 346.351 C 409.788 354.286 409.445 362.866 413.08 369.92 C 417.965 379.4 425.293 386.622 434.192 391.13 C 448.386 398.32 465.151 395.351 480.716 396.36 C 497.008 397.416 539.126 394.894 542.53 397.989 C 545.601 400.781 546.908 404.771 547.271 408.64 C 547.76 413.85 543.668 423.921 543.668 423.921 C 543.668 423.921 539.522 434.47 538.169 439.956 C 535.675 450.072 532.097 459.703 533.029 469.732 C 533.516 474.973 535.483 480.733 538.535 484.531 C 542.073 488.935 549.355 488.92 554.928 488.304 C 562.821 487.432 570.58 483.851 576.419 478.021 C 587.344 467.113 593.224 453.473 599.971 438.142 C 606.966 422.246 614.042 405.721 614.351 388.494 C 614.524 378.87 611.794 369.08 606.662 361.108 C 603.844 356.731 597.047 351.851 591.22 348.782 C 583.193 344.554 574.056 342.745 565.185 340.844 C 556.272 338.934 538.426 337.031 538.426 337.031 C 538.426 337.031 509.832 334.36 510.772 335.301 C 511.821 336.351 528.443 305.962 534.908 290.176 C 536.803 285.549 539.143 275.787 539.143 275.787 L 568.08 274.068 C 568.08 274.068 600.021 269.617 615.562 265.468 C 632.119 261.048 651.456 252.629 668.472 244.14 C 681.893 237.444 696.457 230.692 707.652 220.275 C 713.12 215.187 719.418 209.208 720.69 201.771 C 721.349 197.917 717.895 194.539 714.832 192.899 C 710.168 190.402 704.028 190.451 698.542 190.532 C 686.493 190.709 673.343 194.481 662.26 198.165 C 650.398 202.108 640.156 210.11 628.298 214.064 C 610.375 220.04 592.42 223.211 574.052 224.504 C 562.237 225.336 550.449 223.151 538.563 222.742 C 518.239 222.042 497.948 219.826 477.837 220.294 C 464.158 220.612 450.833 221.956 437.314 224.064 C 423.817 226.168 411.461 231.278 398.909 236.668 C 380.108 244.742 361.359 253.612 345.703 266.786 Z"/>
+  <path style="fill: url(&quot;#gradient-6&quot;); filter: none;" d="M 661.648 55.707 C 675.062 63.061 690.011 69.71 705.229 69.352 C 720.298 68.997 736.653 63.271 746.957 52.342 C 757.529 41.128 762.161 24.377 761.861 8.575 C 761.495 -10.707 753.184 -29.892 742.496 -45.945 C 724.322 -73.243 696.41 -95.658 669.668 -112.09 C 627.593 -137.943 577.517 -152.402 528.295 -156.386 C 477.236 -160.519 424.232 -149.892 376.167 -134.623 C 333.666 -121.121 293.409 -98.602 258.016 -71.336 C 230.715 -50.304 208.975 -23.508 187.565 4.334 C 169.639 27.645 141.543 82.525 141.543 82.525 C 141.543 82.525 124.061 125.183 117.489 147.238 C 111.204 168.33 105.398 189.762 102.865 211.624 C 98.78 246.877 99.118 287.407 102.078 318.087 C 104.063 338.662 107.507 359.13 112.098 379.285 C 115.494 394.192 125.022 423.294 125.022 423.294 C 125.022 423.294 122.176 407.696 121.468 399.811 C 117.36 354.051 113.138 307.635 118.678 262.036 C 122.409 231.333 129.766 199.591 142.717 171.003 C 154.904 144.101 171.456 120.577 192.199 97.505 C 223.553 62.629 260.142 30.696 301.986 9.519 C 345.899 -12.706 395.447 -26.537 444.619 -28.643 C 482.164 -30.251 520.917 -23.344 555.62 -8.924 C 570.294 -2.827 592.67 8.096 610.034 18.688 C 628.017 29.657 643.083 45.529 661.648 55.707 Z"/>
 </svg>
