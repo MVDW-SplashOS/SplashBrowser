@@ -1,0 +1,75 @@
+//! SurfBrowser's web engine: Chromium (through CEF, windowless) behind a
+//! GTK4 widget. This is the only crate that touches CEF; the UI sees
+//! [`WebView`], [`Runtime`] and [`Config`].
+//!
+//! ```no_run
+//! // Chromium subprocesses re-execute this binary: dispatch them first.
+//! if let Some(code) = surf_engine::run_subprocess() {
+//!     std::process::exit(code);
+//! }
+//! gtk::init().unwrap();
+//! let config = surf_engine::Config::new("/tmp/profile".into());
+//! let runtime = surf_engine::Runtime::start(config).unwrap();
+//! let view = surf_engine::WebView::new();
+//! view.load_uri("https://example.com/");
+//! // ... put `view` in a window, run the main loop, close every view ...
+//! runtime.shutdown();
+//! ```
+//!
+//! Debug knobs (environment): `SURF_FRAMES=cpu` (no dmabuf), `=dmabuf`
+//! (dmabuf even with software GL),
+//! `SURF_BEGIN_FRAME=cef` (CEF times frames), `SURF_SYNC=flush`.
+
+mod adblock;
+mod client;
+mod devtools;
+mod dnd;
+mod downloads;
+mod egl;
+mod extension_tabs;
+mod file_dialog;
+mod frames;
+mod https_first;
+mod ime;
+mod keys;
+mod media;
+mod menu;
+mod paywall;
+mod pip;
+mod prompts;
+mod pump;
+mod query;
+mod runtime;
+mod security;
+mod selftest;
+mod shields;
+mod store;
+mod tor;
+mod webview;
+
+pub use adblock::{set_blocker, set_content_blocking};
+pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
+pub use devtools::{DevTools, ListenerId};
+pub use downloads::{
+    DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, continue_download, pause_download,
+    resume_download, set_download_handler, set_download_observer, set_scheme_handler,
+};
+pub use extension_tabs::{post_host_message, query_host, set_host_handler};
+pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
+pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
+pub use menu::{ContextMenu, Media, MediaKind};
+pub use paywall::{set_paywall_bypass, set_paywall_updates};
+pub use prompts::{
+    JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, reset_site_permissions, set_prompts,
+    set_site_permission, site_permissions,
+};
+pub use runtime::{Config, Runtime, run_subprocess};
+pub use security::{Certificate, Security};
+pub use selftest::run as selftest_dmabuf;
+pub use shields::{SiteShields, set_cookie_banner_blocking, set_site_shields, site_of, site_shields};
+pub use store::{StoreReply, StoreRequest, set_store_handler};
+pub use tor::{
+    Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,
+    start as retry_tor, tor_status,
+};
+pub use webview::WebView;

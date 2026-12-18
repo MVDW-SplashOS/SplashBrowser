@@ -1,0 +1,10 @@
+[package]
+name = "surf-cookies"
+description = "Cookie banner blocking for SurfBrowser: I Still Don't Care About Cookies' rules, in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true

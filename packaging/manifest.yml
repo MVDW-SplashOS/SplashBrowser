@@ -1,9 +1,9 @@
 # Basic package metadata
-package: "splash_browser"
-version: "0.2.0"
+package: "surf_browser"
+version: "0.3.0"
 
 # Build information
 build:
   1:
-    script: "splash_browser.sh"
+    script: "surf_browser.sh"
     patch: false

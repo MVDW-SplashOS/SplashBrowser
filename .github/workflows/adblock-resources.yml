@@ -1,7 +1,7 @@
 # Makes the content blocker's scriptlets and redirect stubs (resources.json)
 # from the newest uBlock Origin release, once a day, and publishes them on
 # the fixed "adblock-resources" release. The browser fetches that file daily
-# (splash-adblock update.rs, RESOURCES_URL): site fixes in uBO's lists,
+# (surf-adblock update.rs, RESOURCES_URL): site fixes in uBO's lists,
 # YouTube's above all, call scriptlets that only new uBO releases have, and
 # the copy in the package is only as new as the package.
 name: adblock resources
@@ -14,7 +14,7 @@ on:
     branches:
       - main
     paths:
-      - "crates/splash-adblock/**"
+      - "crates/surf-adblock/**"
       - ".github/workflows/adblock-resources.yml"
 
 permissions:
@@ -42,8 +42,8 @@ jobs:
       - name: Make resources.json
         run: |
           git clone -q --depth 1 --branch "${{ steps.ubo.outputs.tag }}" https://github.com/gorhill/uBlock uBlock
-          python3 crates/splash-adblock/tools/ubo_resources.py uBlock ubo-scriptlets.json
-          cargo run --release -p splash-adblock --bin splash-adblock-resources -- \
+          python3 crates/surf-adblock/tools/ubo_resources.py uBlock ubo-scriptlets.json
+          cargo run --release -p surf-adblock --bin surf-adblock-resources -- \
               ubo-scriptlets.json uBlock resources.json
           python3 -c "import json; r = json.load(open('resources.json')); assert len(r) > 100, len(r); print(len(r), 'resources')"
 
@@ -53,7 +53,7 @@ jobs:
           tag_name: adblock-resources
           name: "Content blocking resources (uBlock Origin ${{ steps.ubo.outputs.tag }})"
           body: |
-            Scriptlets and redirect stubs for SplashBrowser's content blocker, made from
+            Scriptlets and redirect stubs for SurfBrowser's content blocker, made from
             uBlock Origin ${{ steps.ubo.outputs.tag }}. Updated daily; the browser fetches
             resources.json from here.
           prerelease: true

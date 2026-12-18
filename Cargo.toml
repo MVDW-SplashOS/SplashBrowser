@@ -5,18 +5,18 @@ members = ["crates/*"]
 exclude = ["spikes"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
 [workspace.dependencies]
-splash-engine = { path = "crates/splash-engine" }
-splash-ui = { path = "crates/splash-ui" }
-splash-adblock = { path = "crates/splash-adblock" }
-splash-extensions = { path = "crates/splash-extensions" }
-splash-paywall = { path = "crates/splash-paywall" }
-splash-cookies = { path = "crates/splash-cookies" }
+surf-engine = { path = "crates/surf-engine" }
+surf-ui = { path = "crates/surf-ui" }
+surf-adblock = { path = "crates/surf-adblock" }
+surf-extensions = { path = "crates/surf-extensions" }
+surf-paywall = { path = "crates/surf-paywall" }
+surf-cookies = { path = "crates/surf-cookies" }
 # Must match the CEF the engine is built against (see .cargo/config.toml).
 cef = "=158.1.1"
 gtk = { package = "gtk4", version = "0.9.7", features = ["v4_16"] }

@@ -1,0 +1,459 @@
+//! Chrome extensions for SurfBrowser.
+//!
+//! Chromium's extension system runs inside CEF, but its installer needs
+//! Chrome's windows (its dialogs crash a windowless browser) and CEF has no
+//! API to load an extension at run time. So SurfBrowser installs
+//! extensions itself and hands Chromium the folders at start-up
+//! (`--load-extension`):
+//!
+//! ```text
+//! <root>/registry.json            what is installed, enabled or not
+//! <root>/<id>/current/            a Web Store extension, unpacked
+//! <root>/<id>/update/             a newer version, swapped in at the next start
+//! ```
+//!
+//! Web Store packages are verified (see [`crx`]) and unpacked with the
+//! developer's key in the manifest, so Chromium gives them their store id.
+//! Extensions loaded from a folder ("unpacked", for developers) stay where
+//! they are. Changes take effect at the next start of the browser.
+
+pub mod crx;
+pub mod manifest;
+
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Value, json};
+
+pub use manifest::Manifest;
+
+/// The Chromium version Web Store requests claim (the engine's milestone).
+pub const CHROME_VERSION: &str = "158.0.0.0";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// From the Chrome Web Store (updated from it).
+    Store,
+    /// A folder on the computer (an extension being developed).
+    Folder(PathBuf),
+}
+
+#[derive(Clone, Debug)]
+pub struct Extension {
+    pub id: String,
+    pub source: Source,
+    pub enabled: bool,
+    /// Where Chromium loads it from.
+    pub dir: PathBuf,
+    pub manifest: Manifest,
+}
+
+impl Extension {
+    pub fn icon_path(&self) -> Option<PathBuf> {
+        self.manifest.icon_path(&self.dir)
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("chrome-extension://{}/{}", self.id, path.trim_start_matches('/'))
+    }
+}
+
+/// Downloads a URL's body (the browser passes one built on its HTTP client).
+pub type Fetch<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
+
+/// The installed extensions, kept in `<root>/registry.json`.
+pub struct Registry {
+    root: PathBuf,
+    entries: Vec<Value>,
+}
+
+impl Registry {
+    pub fn open(root: &Path) -> Self {
+        let entries = std::fs::read_to_string(root.join("registry.json"))
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["extensions"].as_array().cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e["id"].as_str().is_some_and(crx::is_id))
+            .collect();
+        Self { root: root.to_path_buf(), entries }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn save(&self) -> Result<(), String> {
+        std::fs::create_dir_all(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
+        let text = serde_json::to_string_pretty(&json!({ "extensions": self.entries })).unwrap();
+        let tmp = self.root.join("registry.json.tmp");
+        std::fs::write(&tmp, text)
+            .and_then(|()| std::fs::rename(&tmp, self.root.join("registry.json")))
+            .map_err(|e| format!("{}: {e}", self.root.display()))
+    }
+
+    fn dir_of(&self, entry: &Value) -> PathBuf {
+        match entry["path"].as_str() {
+            Some(path) => PathBuf::from(path),
+            None => self.root.join(entry["id"].as_str().unwrap_or_default()).join("current"),
+        }
+    }
+
+    /// Every installed extension (unreadable ones left out, with a warning).
+    pub fn list(&self) -> Vec<Extension> {
+        self.entries
+            .iter()
+            .filter_map(|e| {
+                let id = e["id"].as_str()?.to_string();
+                let dir = self.dir_of(e);
+                let manifest = Manifest::read(&dir).inspect_err(|err| log::warn!("extension {id}: {err}")).ok()?;
+                let source = match e["path"].as_str() {
+                    Some(p) => Source::Folder(PathBuf::from(p)),
+                    None => Source::Store,
+                };
+                Some(Extension { id, source, enabled: e["enabled"].as_bool().unwrap_or(true), dir, manifest })
+            })
+            .collect()
+    }
+
+    pub fn get(&self, id: &str) -> Option<Extension> {
+        self.list().into_iter().find(|e| e.id == id)
+    }
+
+    /// The folders to load (enabled extensions).
+    pub fn load_paths(&self) -> Vec<PathBuf> {
+        self.list().into_iter().filter(|e| e.enabled).map(|e| e.dir).collect()
+    }
+
+    /// Start-up housekeeping, before Chromium starts: staged updates are
+    /// swapped in, and folders of removed extensions are deleted.
+    pub fn prepare(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.root) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !path.is_dir() || !crx::is_id(&name) {
+                continue;
+            }
+            let known = self.entries.iter().any(|e| e["id"] == name.as_str() && e["path"].is_null());
+            if !known {
+                log::info!("extension {name}: removing its files");
+                let _ = std::fs::remove_dir_all(&path);
+                continue;
+            }
+            let update = path.join("update");
+            if update.join("manifest.json").is_file() {
+                let old = path.join("old");
+                let _ = std::fs::remove_dir_all(&old);
+                let swapped = std::fs::rename(path.join("current"), &old)
+                    .or_else(|e| if path.join("current").exists() { Err(e) } else { Ok(()) })
+                    .and_then(|()| std::fs::rename(&update, path.join("current")));
+                match swapped {
+                    Ok(()) => log::info!("extension {name}: updated"),
+                    Err(e) => log::warn!("extension {name}: cannot apply its update: {e}"),
+                }
+                let _ = std::fs::remove_dir_all(&old);
+            }
+            for leftover in ["new", "old"] {
+                let _ = std::fs::remove_dir_all(path.join(leftover));
+            }
+        }
+    }
+
+    /// Installs (or reinstalls) `id` from the Chrome Web Store: [`stage`]
+    /// then [`Registry::commit`].
+    pub fn install_from_store(&mut self, id: &str, fetch: Fetch) -> Result<Extension, String> {
+        let staged = stage(&self.root, id, fetch)?;
+        self.commit(staged)
+    }
+
+    /// Installs a downloaded package. A new extension goes straight to
+    /// `current`; one already installed (and so loaded) gets its new version
+    /// staged for the next start.
+    pub fn commit(&mut self, staged: Staged) -> Result<Extension, String> {
+        let Staged { id, manifest, dir: staging } = staged;
+        let id = id.as_str();
+        let ext_dir = self.root.join(id);
+        let installed = self.entries.iter().any(|e| e["id"] == id);
+        let target = ext_dir.join(if installed && ext_dir.join("current").exists() { "update" } else { "current" });
+        let _ = std::fs::remove_dir_all(&target);
+        std::fs::rename(&staging, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        if !installed {
+            self.entries.push(json!({ "id": id, "enabled": true }));
+        }
+        self.save()?;
+        Ok(Extension {
+            id: id.to_string(),
+            source: Source::Store,
+            enabled: true,
+            dir: ext_dir.join("current"),
+            manifest,
+        })
+    }
+
+    /// Adds an extension from a folder (it is loaded from there).
+    pub fn add_folder(&mut self, dir: &Path) -> Result<Extension, String> {
+        let dir = dir.canonicalize().map_err(|e| format!("{}: {e}", dir.display()))?;
+        let manifest = Manifest::read(&dir)?;
+        if manifest.manifest_version < 2 {
+            return Err("manifest.json has no manifest_version".into());
+        }
+        // Chromium's id for an unpacked extension: its key's, else its path's
+        let key = manifest::parse_json(&std::fs::read_to_string(dir.join("manifest.json")).unwrap_or_default())
+            .ok()
+            .and_then(|v| v["key"].as_str().map(String::from));
+        let id = match key {
+            Some(k) => {
+                use base64::Engine;
+                let bytes =
+                    base64::engine::general_purpose::STANDARD.decode(k.trim()).map_err(|e| format!("key: {e}"))?;
+                crx::id_from_bytes(&bytes)
+            }
+            None => crx::id_from_bytes(dir.as_os_str().as_encoded_bytes()),
+        };
+        self.entries.retain(|e| e["id"] != id.as_str());
+        self.entries.push(json!({ "id": id, "enabled": true, "path": dir.to_string_lossy() }));
+        self.save()?;
+        Ok(Extension { id, source: Source::Folder(dir.clone()), enabled: true, dir, manifest })
+    }
+
+    /// Pinned extensions have a button of their own on the toolbar; the
+    /// others are in the extensions menu (as in Chrome; new ones unpinned).
+    pub fn is_pinned(&self, id: &str) -> bool {
+        self.entries.iter().any(|e| e["id"] == id && e["pinned"].as_bool() == Some(true))
+    }
+
+    pub fn set_pinned(&mut self, id: &str, pinned: bool) -> Result<(), String> {
+        for e in self.entries.iter_mut().filter(|e| e["id"] == id) {
+            e["pinned"] = pinned.into();
+        }
+        self.save()
+    }
+
+    pub fn set_enabled(&mut self, id: &str, enabled: bool) -> Result<(), String> {
+        for e in self.entries.iter_mut().filter(|e| e["id"] == id) {
+            e["enabled"] = enabled.into();
+        }
+        self.save()
+    }
+
+    /// Removes `id`; its files go at the next start (it is still loaded now).
+    pub fn remove(&mut self, id: &str) -> Result<(), String> {
+        self.entries.retain(|e| e["id"] != id);
+        self.save()
+    }
+
+    /// Whether the daily update check is due.
+    pub fn updates_due(&self, now: SystemTime) -> bool {
+        let stamp = self.root.join("checked");
+        let Ok(when) = std::fs::metadata(stamp).and_then(|m| m.modified()) else { return true };
+        now.duration_since(when).map_or(true, |age| age > Duration::from_secs(24 * 3600))
+    }
+
+    /// Asks the Web Store for newer versions and stages them. Returns the
+    /// names of the updated extensions.
+    pub fn check_updates(&mut self, fetch: Fetch) -> Vec<String> {
+        let mut updated = Vec::new();
+        let mut failed = false;
+        for ext in self.list().into_iter().filter(|e| e.source == Source::Store) {
+            let check = fetch(&update_check_url(&ext.id, &ext.manifest.version))
+                .map(|xml| parse_update(&String::from_utf8_lossy(&xml)));
+            match check {
+                Ok(Some((version, _))) if newer(&version, &ext.manifest.version) => {
+                    match self.install_from_store(&ext.id, fetch) {
+                        Ok(_) => updated.push(ext.manifest.name.clone()),
+                        Err(e) => {
+                            failed = true;
+                            log::warn!("extension {}: update to {version} failed: {e}", ext.id);
+                        }
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    failed = true;
+                    log::warn!("extension {}: update check failed: {e}", ext.id);
+                }
+            }
+        }
+        if !failed {
+            let _ = std::fs::create_dir_all(&self.root);
+            let _ = std::fs::write(self.root.join("checked"), b"");
+        }
+        updated
+    }
+}
+
+/// A downloaded, verified and unpacked package, not installed yet.
+pub struct Staged {
+    pub id: String,
+    pub manifest: Manifest,
+    dir: PathBuf,
+}
+
+impl Staged {
+    pub fn discard(self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+        // the extension's folder, when nothing else is in it
+        if let Some(parent) = self.dir.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+}
+
+/// Downloads `id` from the Chrome Web Store, verifies it and unpacks it
+/// next to where it will be installed (`<root>/<id>/new`). Works off the
+/// main thread: it only touches that folder.
+pub fn stage(root: &Path, id: &str, fetch: Fetch) -> Result<Staged, String> {
+    if !crx::is_id(id) {
+        return Err(format!("“{id}” is not an extension id"));
+    }
+    let bytes = fetch(&download_url(id))?;
+    let crx = crx::Crx::parse(bytes, Some(id))?;
+    let dir = root.join(id).join("new");
+    let _ = std::fs::remove_dir_all(&dir);
+    crx.unpack(&dir)?;
+    let manifest = Manifest::read(&dir)?;
+    Ok(Staged { id: id.to_string(), manifest, dir })
+}
+
+/// Where the Web Store serves an extension's newest package.
+pub fn download_url(id: &str) -> String {
+    format!(
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion={CHROME_VERSION}\
+         &acceptformat=crx3&x=id%3D{id}%26installsource%3Dondemand%26uc"
+    )
+}
+
+fn update_check_url(id: &str, version: &str) -> String {
+    format!(
+        "https://clients2.google.com/service/update2/crx?prodversion={CHROME_VERSION}&acceptformat=crx3\
+         &x=id%3D{id}%26v%3D{version}%26uc"
+    )
+}
+
+/// The version and package address in an update check's answer, when it
+/// offers one.
+pub fn parse_update(xml: &str) -> Option<(String, String)> {
+    let start = xml.find("<updatecheck")?;
+    let element = &xml[start..start + xml[start..].find('>')?];
+    let attr = |name: &str| {
+        let at = element.find(&format!(" {name}=\""))? + name.len() + 3;
+        let value = &element[at..at + element[at..].find('"')?];
+        Some(value.replace("&amp;", "&"))
+    };
+    if attr("status").as_deref() != Some("ok") {
+        return None;
+    }
+    Some((attr("version")?, attr("codebase")?))
+}
+
+/// Whether dotted version `a` is newer than `b`.
+pub fn newer(a: &str, b: &str) -> bool {
+    let parts = |v: &str| v.split('.').map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
+    let (a, b) = (parts(a), parts(b));
+    for i in 0..a.len().max(b.len()) {
+        let (x, y) = (a.get(i).copied().unwrap_or(0), b.get(i).copied().unwrap_or(0));
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+/// The extension id in a Chrome Web Store address, or an id itself.
+pub fn id_from_input(input: &str) -> Option<String> {
+    let input = input.trim();
+    if crx::is_id(input) {
+        return Some(input.to_string());
+    }
+    let path = input.split(['?', '#']).next()?;
+    let is_store =
+        ["chromewebstore.google.com/detail/", "chrome.google.com/webstore/detail/"].iter().any(|p| path.contains(p));
+    is_store.then(|| path.trim_end_matches('/').rsplit('/').find(|s| crx::is_id(s)).map(String::from)).flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn versions() {
+        assert!(newer("1.10", "1.9"));
+        assert!(newer("2025.1.2", "2025.1"));
+        assert!(!newer("1.0", "1.0.0"));
+        assert!(!newer("1.2", "1.10"));
+    }
+
+    #[test]
+    fn store_addresses() {
+        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh";
+        assert_eq!(id_from_input(id).as_deref(), Some(id));
+        assert_eq!(
+            id_from_input(&format!("https://chromewebstore.google.com/detail/ublock-origin-lite/{id}?hl=en"))
+                .as_deref(),
+            Some(id)
+        );
+        assert_eq!(id_from_input(&format!("https://chrome.google.com/webstore/detail/x/{id}/")).as_deref(), Some(id));
+        assert_eq!(id_from_input("https://example.com/ddkjiahejlhfcafbddmgiahcphecmpfh"), None);
+    }
+
+    #[test]
+    fn update_answers() {
+        let ok = r#"<?xml version="1.0"?><gupdate><app appid="x" status="ok"><updatecheck codebase="https://a.example/x.crx?a=1&amp;b=2" hash_sha256="00" size="9" status="ok" version="2.0"/></app></gupdate>"#;
+        assert_eq!(parse_update(ok), Some(("2.0".into(), "https://a.example/x.crx?a=1&b=2".into())));
+        assert_eq!(parse_update(r#"<updatecheck status="noupdate"/>"#), None);
+    }
+
+    #[test]
+    fn install_update_remove() {
+        let root = std::env::temp_dir().join(format!("surf-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let v1 = crx::tests::zip_of(&[("manifest.json", r#"{"name":"E","version":"1.0","manifest_version":3}"#)]);
+        let (crx1, id) = crx::tests::make_crx(&v1, false);
+        let mut reg = Registry::open(&root);
+        let ext = reg.install_from_store(&id, &|_| Ok(crx1.clone())).unwrap();
+        assert_eq!(ext.manifest.version, "1.0");
+        assert_eq!(Registry::open(&root).load_paths(), vec![root.join(&id).join("current")]);
+
+        // a reinstall of a loaded extension waits for the next start; the
+        // package is signed by another key here, so it must be refused
+        let v2 = crx::tests::zip_of(&[("manifest.json", r#"{"name":"E","version":"2.0","manifest_version":3}"#)]);
+        let (crx2, _) = crx::tests::make_crx(&v2, false);
+        assert!(reg.install_from_store(&id, &|_| Ok(crx2.clone())).is_err());
+        reg.install_from_store(&id, &|_| Ok(crx1.clone())).unwrap();
+        assert!(root.join(&id).join("update/manifest.json").is_file());
+        Registry::open(&root).prepare();
+        assert!(!root.join(&id).join("update").exists());
+        assert_eq!(Registry::open(&root).get(&id).unwrap().manifest.version, "1.0");
+
+        assert!(!reg.is_pinned(&id));
+        reg.set_pinned(&id, true).unwrap();
+        assert!(Registry::open(&root).is_pinned(&id));
+        reg.set_enabled(&id, false).unwrap();
+        assert!(Registry::open(&root).load_paths().is_empty());
+        reg.remove(&id).unwrap();
+        assert!(root.join(&id).exists()); // still loaded until the next start
+        Registry::open(&root).prepare();
+        assert!(!root.join(&id).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn folders_keep_chromiums_id() {
+        let root = std::env::temp_dir().join(format!("surf-ext-folder-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("manifest.json"), r#"{"name":"Dev","version":"0.1","manifest_version":3}"#).unwrap();
+        let mut reg = Registry::open(&root.join("reg"));
+        let ext = reg.add_folder(&src).unwrap();
+        assert_eq!(ext.id, crx::id_from_bytes(src.canonicalize().unwrap().as_os_str().as_encoded_bytes()));
+        assert_eq!(Registry::open(&root.join("reg")).load_paths(), vec![src.canonicalize().unwrap()]);
+        // a folder extension's files are not ours to delete
+        reg.remove(&ext.id).unwrap();
+        Registry::open(&root.join("reg")).prepare();
+        assert!(src.join("manifest.json").exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}

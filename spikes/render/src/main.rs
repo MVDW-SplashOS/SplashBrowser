@@ -1,4 +1,4 @@
-//! Rendering spike for SplashBrowser.
+//! Rendering spike for SurfBrowser.
 //!
 //! Shows a CEF browser, rendered off-screen, inside a GTK4/libadwaita window.
 //! Two frame paths:
@@ -67,7 +67,7 @@ fn main() -> ExitCode {
     pump::start();
 
     let application = adw::Application::builder()
-        .application_id("com.splashos.Browser.RenderSpike")
+        .application_id("com.splashos.Surf.RenderSpike")
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
     application.connect_activate(move |application| view::build_window(application, &url));

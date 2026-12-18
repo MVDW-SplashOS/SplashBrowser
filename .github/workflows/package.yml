@@ -1,4 +1,4 @@
-# Packages splash_browser for SplashBuilder: proves that the offline build works,
+# Packages surf_browser for SplashBuilder: proves that the offline build works,
 # puts the sources and the vendored crates in one tarball, and publishes it
 # as a pre-release (v<version>). Runs on every push to main.
 #
@@ -11,7 +11,11 @@
 # so blocking works from the first start. The browser keeps both fresh
 # itself: each list when it expires (12 hours for uBO's quick fixes), and
 # resources.json daily from the adblock-resources workflow's release.
-name: package splash_browser
+#
+# The release also gets Surf-x86_64.AppImage, for other Linux systems: the
+# release build with SplashOS's CEF build (CEF_RELEASE, the cef package's
+# version) and the content blocking data (packaging/appimage).
+name: package surf_browser
 
 on:
   workflow_dispatch:
@@ -26,6 +30,7 @@ permissions:
 
 env:
   UBLOCK_VERSION: "1.77.4"
+  CEF_RELEASE: "158.0.7.3"
 
 jobs:
   package:
@@ -38,7 +43,8 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends \
             ca-certificates curl git build-essential cmake ninja-build pkg-config \
-            xz-utils libgtk-4-dev libadwaita-1-dev python3
+            xz-utils libgtk-4-dev libadwaita-1-dev python3 \
+            bzip2 file libglib2.0-bin adwaita-icon-theme hicolor-icon-theme
 
       - name: Checkout the sources
         uses: actions/checkout@v4
@@ -73,16 +79,16 @@ jobs:
           EOF2
 
       - name: Verification build (offline, vendored)
-        run: cargo build --release --offline -p splash-browser
+        run: cargo build --release --offline -p surf-browser
 
       - name: Content blocking data
         run: |
           git clone -q --depth 1 --branch "$UBLOCK_VERSION" https://github.com/gorhill/uBlock uBlock
           mkdir -p adblock/lists
-          python3 crates/splash-adblock/tools/ubo_resources.py uBlock ubo-scriptlets.json
-          cargo run --release --offline -p splash-adblock --bin splash-adblock-resources -- \
+          python3 crates/surf-adblock/tools/ubo_resources.py uBlock ubo-scriptlets.json
+          cargo run --release --offline -p surf-adblock --bin surf-adblock-resources -- \
               ubo-scriptlets.json uBlock adblock/resources.json
-          cargo run --release --offline -p splash-adblock --bin splash-adblock-lists |
+          cargo run --release --offline -p surf-adblock --bin surf-adblock-lists |
           while read -r name url; do
               curl -fsSL --retry 3 -o "adblock/lists/$name" "$url"
           done
@@ -92,7 +98,7 @@ jobs:
         id: package
         run: |
           ver="${{ steps.version.outputs.version }}"
-          pkg="splash_browser-$ver"
+          pkg="surf_browser-$ver"
           mkdir -p "stage/$pkg"
           cp -r Cargo.toml Cargo.lock README.md LICENSE rustfmt.toml crates data adblock .cargo vendor "stage/$pkg/"
           # the build recipe, as in every repacked package
@@ -101,11 +107,29 @@ jobs:
               -cJf "$pkg.tar.xz" -C stage "$pkg"
           echo "tarball=$pkg.tar.xz" >> "$GITHUB_OUTPUT"
 
+      - name: AppImage
+        run: |
+          curl -fsSL --retry 3 -o cef.tar.bz2 \
+              "https://github.com/${{ github.repository }}/releases/download/cef-$CEF_RELEASE/cef_binary_${CEF_RELEASE}_codecs_linux64_minimal.tar.bz2"
+          mkdir cef-dist cef-runtime
+          tar -xjf cef.tar.bz2 -C cef-dist
+          top="$(dirname "$(find cef-dist -maxdepth 2 -type d -name Release | head -n1)")"
+          cp -a "$top/Release/." "$top/Resources/." cef-runtime/
+          curl -fsSL --retry 3 -o appimagetool \
+              https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+          APPIMAGE_EXTRACT_AND_RUN=1 APPIMAGETOOL="$PWD/appimagetool" \
+              packaging/appimage/build-appimage.sh target/release/surf-browser cef-runtime \
+              Surf-x86_64.AppImage adblock
+          ls -l Surf-x86_64.AppImage
+
       - name: Publish the pre-release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: "v${{ steps.version.outputs.version }}"
-          name: "splash_browser ${{ steps.version.outputs.version }}"
+          name: "surf_browser ${{ steps.version.outputs.version }}"
           prerelease: true
           fail_on_unmatched_files: true
-          files: ${{ steps.package.outputs.tarball }}
+          files: |
+            ${{ steps.package.outputs.tarball }}
+            Surf-x86_64.AppImage

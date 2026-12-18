@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Surf
+GenericName=Web Browser
+Comment=Browse the web
+Exec=surf-browser %U
+Icon=com.splashos.Surf
+Terminal=false
+Categories=Network;WebBrowser;GTK;
+MimeType=text/html;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+Keywords=web;internet;www;
+StartupNotify=true
+StartupWMClass=com.splashos.Surf

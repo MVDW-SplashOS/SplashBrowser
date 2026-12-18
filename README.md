@@ -1,6 +1,8 @@
-# SplashBrowser
+# Surf
 
-The SplashOS browser: Chromium (through CEF, windowless) under a native Rust
+<p align="center"><img src="data/com.splashos.Surf.svg" width="128" alt="Surf's logo: the SplashOS wave with a surfer in its curl"></p>
+
+Surf is the SplashOS browser: Chromium (through CEF, windowless) under a native Rust
 GTK4/libadwaita interface, with built-in content blocking. The engine will be
 built from source with ungoogled-chromium and selected Brave patches. For now
 it runs on CEF's prebuilt binaries.
@@ -24,21 +26,21 @@ yet.
 ### Extensions
 
 The Chrome Web Store works as in Chrome: "Add to Chrome" downloads the
-package, verifies its signature (CRX3; see `splash-extensions`), shows what
+package, verifies its signature (CRX3; see `surf-extensions`), shows what
 the extension may do, and installs it. Chromium loads extensions only at
 start-up (`--load-extension`), so a change shows a "Restart" banner; a restart
 brings the open pages back. Installed extensions are in
-`$XDG_DATA_HOME/splash-browser/extensions` (`SPLASH_EXTENSIONS_DIR`), listed in
+`$XDG_DATA_HOME/surf-browser/extensions` (`SURF_EXTENSIONS_DIR`), listed in
 `registry.json`. Menu → Extensions turns them on and off, removes them, adds
 one from a store link or ID, or loads an unpacked folder. Store extensions are
 checked for updates once a day; an update is used from the next start
-(`SPLASH_NO_EXTENSION_UPDATES` turns this off). The puzzle-piece button lists the
+(`SURF_NO_EXTENSION_UPDATES` turns this off). The puzzle-piece button lists the
 running extensions; pin one to give it a button of its own on the toolbar
 (new ones start unpinned, as in Chrome). They do not run in private windows.
 
 With SplashOS's CEF build (`engine/patches/splash`) extensions work as in
 Chrome:
-- **Windows and tabs.** SplashBrowser's windows and tabs are Chrome windows
+- **Windows and tabs.** Surf's windows and tabs are Chrome windows
   and tabs to them (`chrome.windows`, tab index, `tabs.create`/`remove`/
   `update`, `captureVisibleTab`, `runtime.openOptionsPage`).
 - **Popup windows.** `windows.create({type: "popup"})` opens a window with
@@ -61,9 +63,9 @@ Chrome:
 
 As Brave's Private Windows with Tor: Menu → New Tor Window (`Alt+Shift+N`),
 or "Open Link in Tor Window", opens a private window whose pages go through
-Tor. The browser starts `tor` itself (from PATH; `SPLASH_TOR` names another)
+Tor. The browser starts `tor` itself (from PATH; `SURF_TOR` names another)
 when the first Tor page needs it. Its state stays in
-`$XDG_CACHE_HOME/splash-browser/tor` for faster starts, and it stops when the
+`$XDG_CACHE_HOME/surf-browser/tor` for faster starts, and it stops when the
 last Tor window closes. The blank tab shows the connection's progress, and
 pages wait for it. The Tor session is in memory, apart from the private one,
 behind tor's SOCKS5 port with remote DNS. WebRTC may only use the proxy,
@@ -91,41 +93,62 @@ windowless CEF lacks, so `requestPictureInPicture()` (from pages or extension
 content scripts) opens a popup scripted by the page that shows the video alone
 (`captureStream()`), with play/pause, seek, ±10 s, mute and back-to-tab
 controls, in a small window; the page stays in its tab
-(`splash-engine/src/pip.rs`). Alt+P, a video's right-click menu and the Google
+(`surf-engine/src/pip.rs`). Alt+P, a video's right-click menu and the Google
 Picture-in-Picture extension's button do it too; that button is greyed out
 while the tab has no video.
 
 The store's buttons call Chrome's installer, which shows Chrome's own dialogs
-and crashes a windowless browser; `splash-engine/src/store.rs` routes those
-calls to SplashBrowser instead.
+and crashes a windowless browser; `surf-engine/src/store.rs` routes those
+calls to Surf instead.
+
+## Getting Surf
+
+- **SplashOS**: it is the system's browser (the `surf_browser` package).
+- **Other Linux systems**: the AppImage, `Surf-x86_64.AppImage` on the
+  [releases](https://github.com/MVDW-SplashOS/SurfBrowser/releases) page.
+  Make it executable and run it. It brings its own GTK, libadwaita and CEF and
+  takes glibc from the system (2.41 or newer: Debian 13, Ubuntu 25.04, Fedora
+  42 and later). Chromium's sandbox needs unprivileged user namespaces there
+  (it cannot carry the setuid helper); where the system forbids them (Ubuntu's
+  AppArmor rules, for one) pages run without it and Surf says so on stderr.
+  `packaging/appimage/build-appimage.sh` makes it from a release build and
+  SplashOS's CEF build.
+
+Until 0.3.0 Surf was called SplashBrowser (`com.splashos.Browser`). Its
+first start moves the old profile, bookmarks, history, cache and settings
+(the `splash-browser` folders and the settings file) to Surf's names and
+makes Surf the default browser where the old one was; the old browser must
+be closed for that, and Surf asks for it when it is not. The engine's own
+additions (`engine/patches/splash`, the `cef_splash_*` functions) keep their
+names until CEF is built again.
 
 ## Layout
 
 ```
 crates/
-  splash-browser/   the binary: startup, single instance, profile paths
-  splash-ui/        windows, tabs, address bar (libadwaita); no CEF types
-  splash-engine/    WebView widget + CEF runtime: the only crate that touches CEF
-  splash-adblock/   content blocking (Brave's adblock-rust), no CEF
-  splash-paywall/   paywall bypass: Bypass Paywalls Clean's rules in Rust, no CEF
-  splash-cookies/   cookie banners: I Still Don't Care About Cookies' rules in Rust, no CEF
-  splash-extensions/ installing Chrome extensions (CRX3, Web Store), no CEF
+  surf-browser/   the binary: startup, single instance, profile paths
+  surf-ui/        windows, tabs, address bar (libadwaita); no CEF types
+  surf-engine/    WebView widget + CEF runtime: the only crate that touches CEF
+  surf-adblock/   content blocking (Brave's adblock-rust), no CEF
+  surf-paywall/   paywall bypass: Bypass Paywalls Clean's rules in Rust, no CEF
+  surf-cookies/   cookie banners: I Still Don't Care About Cookies' rules in Rust, no CEF
+  surf-extensions/ installing Chrome extensions (CRX3, Web Store), no CEF
 engine/             Chromium/CEF/ungoogled/Brave version pins, patch-stack tools
 spikes/             frozen experiments with results (render, patch-stack,
                     farbling, adblock); the crates grew out of them
 ```
 
-`splash-engine` exposes a `WebView` widget (properties `uri`, `title`,
+`surf-engine` exposes a `WebView` widget (properties `uri`, `title`,
 `is-loading`, `can-go-back`, `can-go-forward`; signals `new-tab-requested`,
 `closed`), plus `Runtime` and `Config`. A Chromium update touches
-`splash-engine` and `engine/`, never the UI.
+`surf-engine` and `engine/`, never the UI.
 
 ## Building
 
 ```sh
 cargo build                 # first build fetches CEF into .cef/ (~1.8 GB)
 cargo test --workspace
-./target/debug/splash-browser [URL or search ...]
+./target/debug/surf-browser [URL or search ...]
 ```
 
 Needs GTK ≥ 4.16, libadwaita ≥ 1.6, CMake and a C++ compiler (for CEF's
@@ -135,17 +158,17 @@ its rpath.
 ### Settings
 
 The browser's settings are a page of SplashOS Settings (Apps → Browser; the
-menu's Settings item opens it). `data/settings/com.splashos.Browser.json`
+menu's Settings item opens it). `data/settings/com.splashos.Surf.json`
 declares them and is installed as
-`/usr/share/splashos/settings/com.splashos.Browser.json`. The user's choices
-are in `$XDG_CONFIG_HOME/splashos/settings/com.splashos.Browser.json`; the
-browser watches that file (`crates/splash-ui/src/prefs.rs`, which takes the
+`/usr/share/splashos/settings/com.splashos.Surf.json`. The user's choices
+are in `$XDG_CONFIG_HOME/splashos/settings/com.splashos.Surf.json`; the
+browser watches that file (`crates/surf-ui/src/prefs.rs`, which takes the
 defaults from the same declaration). Today: search engine, start page, and
-content blocking. Install `data/com.splashos.Browser.desktop` too: Settings
+content blocking. Install `data/com.splashos.Surf.desktop` too: Settings
 lists apps by their desktop files.
 
-Not on SplashOS (os-release `ID` is not `splashos`; `SPLASH_OS=splashos` or
-`SPLASH_OS=other` decides for tests) the menu's Settings item opens the
+Not on SplashOS (os-release `ID` is not `splashos`; `SURF_OS=splashos` or
+`SURF_OS=other` decides for tests) the menu's Settings item opens the
 browser's own dialog (`settings_dialog.rs`). It is built from the same
 declaration and writes the same file, plus a Downloads group: where files
 go and whether to ask (`LOCAL_DECLARATION` in `prefs.rs`).
@@ -157,16 +180,16 @@ Downloads are SplashOS Downloads' job
 service `com.splashos.Downloads`). Its rules say where a file goes and whether
 to ask. The browser downloads the file itself and reports its progress there,
 and stops, pauses or resumes it when the user says so there
-(`crates/splash-ui/src/downloads.rs`).
+(`crates/surf-ui/src/downloads.rs`).
 
 A download pauses and resumes (CEF's own pause), and one that fails goes on
 from where it stopped (Chromium resumes it with a range request). One cut off
 by closing the browser goes on too: Chromium deletes unfinished files at
 startup, so the engine keeps a hard link to each (listed in
-`Splash Unfinished Downloads` in the profile) and puts it back afterwards;
+`Surf Unfinished Downloads` in the profile) and puts it back afterwards;
 the rest is fetched with a `Range` request of its own and appended, or
 fetched again when the server has a different file
-(`crates/splash-engine/src/downloads.rs`).
+(`crates/surf-engine/src/downloads.rs`).
 
 `Ctrl+S` (menu: Save Page…) asks Downloads what the page can be saved as and
 shows the save dialog with that choice: *Video* and *Audio Only* on video
@@ -196,7 +219,7 @@ newer `GtkFileDialog` has no choices.
 
 History (pages and each visit), the browser's own downloads list and the
 sites taken off the new tab page are in one SQLite database,
-`$XDG_DATA_HOME/splash-browser/browser.sqlite` (`crates/splash-ui/src/db.rs`;
+`$XDG_DATA_HOME/surf-browser/browser.sqlite` (`crates/surf-ui/src/db.rs`;
 the schema grows by `PRAGMA user_version` steps). They are written often
 or searched; a visit is one row, not the whole file again, and clearing
 the last hour forgets only that hour's visits. SQLite is built in
@@ -220,9 +243,9 @@ points the FileChooser portal at SplashFiles.
 ### DevTools
 
 DevTools is the browser's own, in GTK and libadwaita
-(`splash-ui/src/devtools/`), not Chrome's web front end: docked beside the
+(`surf-ui/src/devtools/`), not Chrome's web front end: docked beside the
 page, one per tab, speaking the Chrome DevTools Protocol to it
-(`splash-engine/src/devtools.rs`). F12 or Ctrl+Shift+I opens and closes it
+(`surf-engine/src/devtools.rs`). F12 or Ctrl+Shift+I opens and closes it
 (also Developer Tools in the menu), Ctrl+Shift+J opens the Console,
 Ctrl+Shift+C picks an element, and Inspect in the page's menu shows the
 element under the pointer.
@@ -242,7 +265,7 @@ element under the pointer.
 
 Input methods (Chinese, Japanese and Korean IMEs, the compositor's
 text-input, GTK's Ctrl+Shift+U and dead keys) work as in Chrome on Linux
-(`splash-engine/src/ime.rs`): on only while an editable element has focus, so
+(`surf-engine/src/ime.rs`): on only while an editable element has focus, so
 page shortcuts stay keys elsewhere; with the password purpose in password
 fields; the candidate window at the caret. Keys the input method takes reach
 the page as keydown 229 with composition events, like Chrome. Which element
@@ -251,7 +274,7 @@ CEF the input method stays off.
 
 ### Drag and drop
 
-Pages take drops as in Chrome (`splash-engine/src/dnd.rs`): files from the
+Pages take drops as in Chrome (`surf-engine/src/dnd.rs`): files from the
 file manager (uploads), links, text and HTML from other apps, read when the
 drag enters so the page's `dragover` sees them. What a page drags (a link, an
 image, selected text, a `draggable` element) is a real drag with the page's
@@ -274,10 +297,10 @@ switch them, with Reset Permissions.
 
 ### Content blocking data
 
-The browser reads `$XDG_DATA_HOME/splash-browser/adblock/` (or the directory in
-`SPLASH_ADBLOCK_DIR`), then `splash-browser/adblock/` in `$XDG_DATA_DIRS`: the
+The browser reads `$XDG_DATA_HOME/surf-browser/adblock/` (or the directory in
+`SURF_ADBLOCK_DIR`), then `surf-browser/adblock/` in `$XDG_DATA_DIRS`: the
 package installs `resources.json` and a copy of the lists in
-`/usr/share/splash-browser/adblock/`. A file in the user's folder wins over
+`/usr/share/surf-browser/adblock/`. A file in the user's folder wins over
 the package's file of the same name. Both folders hold:
 
 ```
@@ -289,14 +312,14 @@ resources.json    scriptlets + redirect resources
 To make `resources.json` from a uBlock Origin checkout:
 
 ```sh
-python3 crates/splash-adblock/tools/ubo_resources.py <uBlock> /tmp/ubo-scriptlets.json
-cargo run -p splash-adblock --bin splash-adblock-resources -- /tmp/ubo-scriptlets.json <uBlock> resources.json
+python3 crates/surf-adblock/tools/ubo_resources.py <uBlock> /tmp/ubo-scriptlets.json
+cargo run -p surf-adblock --bin surf-adblock-resources -- /tmp/ubo-scriptlets.json <uBlock> resources.json
 ```
 
 The browser keeps this data fresh itself, at start and then every hour, in
 the background, into the user's folder:
 
-- each list in `splash_adblock::update::LISTS` once it is older than its own
+- each list in `surf_adblock::update::LISTS` once it is older than its own
   `! Expires:` line says (12 hours for uBO's quick fixes, where YouTube's
   fixes land first; a few days for the others);
 - `resources.json` once a day, from the `adblock-resources` release, which
@@ -309,7 +332,7 @@ Adblock Plus syntax) are used with the lists, as an untrusted list named
 
 New filters apply at once, to open tabs too (the renderers get them in a
 message). A download that fails, or isn't what it should be, leaves the old
-copy in place. `SPLASH_NO_LIST_UPDATES` turns this off. The package's own
+copy in place. `SURF_NO_LIST_UPDATES` turns this off. The package's own
 copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 
 ### Site Settings
@@ -333,7 +356,7 @@ Cookie consent banners are hidden or clicked away with the rules of
 [I Still Don't Care About Cookies](https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies)
 (ISDCAC, GPL-3.0; a fork of I don't care about cookies), on by default
 (Settings > Hide Cookie Banners). Its background script is Rust
-(`crates/splash-cookies`, used by the engine's `shields.rs`): consent tools'
+(`crates/surf-cookies`, used by the engine's `shields.rs`): consent tools'
 scripts, stylesheets and XHRs are left out by address; each page gets
 ISDCAC's common CSS (and its site's), and its click script (the site's
 handler, or the default that finds "accept"/"close" buttons) once the
@@ -341,11 +364,11 @@ document is parsed, in frames too. The scripts are function literals in a
 function of their own, so sites whose CSP forbids `eval` get them, and the
 page's window sees none of their names.
 
-`crates/splash-cookies/isdcac/` is ISDCAC as imported (rules as JSON, the
+`crates/surf-cookies/isdcac/` is ISDCAC as imported (rules as JSON, the
 CSS, the click scripts, licence; the commit is in `rules.json`). To update:
 
 ```sh
-python3 -I crates/splash-cookies/tools/import_isdcac.py <I-Still-Dont-Care-About-Cookies> <commit>
+python3 -I crates/surf-cookies/tools/import_isdcac.py <I-Still-Dont-Care-About-Cookies> <commit>
 ```
 
 ### Paywalls
@@ -354,7 +377,7 @@ News sites' paywalls are bypassed with the rules of
 [Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-firefox-clean)
 (BPC, MIT), on by default for every site BPC knows (Settings > Bypass
 Paywalls). BPC is an extension; here its background script is Rust
-(`crates/splash-paywall`, used by the engine's `paywall.rs`), as content
+(`crates/surf-paywall`, used by the engine's `paywall.rs`), as content
 blocking is Brave's Rust engine and not uBlock Origin:
 
 - requests: a site's paywall scripts and paywall services (Piano, Poool,
@@ -374,37 +397,37 @@ blocking is Brave's Rust engine and not uBlock Origin:
   go to this machine or the local network; in Tor windows they go through
   Tor.
 
-`crates/splash-paywall/bpc/` is BPC as imported (rules as JSON, page
+`crates/surf-paywall/bpc/` is BPC as imported (rules as JSON, page
 scripts, licence). To update it, from a BPC source tree:
 
 ```sh
-python3 -I crates/splash-paywall/tools/import_bpc.py <bypass-paywalls-firefox-clean>
+python3 -I crates/surf-paywall/tools/import_bpc.py <bypass-paywalls-firefox-clean>
 ```
 
 The importer stops when the parts of BPC's background script that
 `rules.rs` mirrors (which language script a site gets, built-in URL
 restrictions) changed. BPC's updated rules (`sites_updated.json`) are fetched
-once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
-`SPLASH_PAYWALL_DIR`), as BPC does; `SPLASH_NO_LIST_UPDATES` turns this off.
+once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
+`SURF_PAYWALL_DIR`), as BPC does; `SURF_NO_LIST_UPDATES` turns this off.
 
 ### Environment
 
 | variable | effect |
 |---|---|
-| `SPLASH_PROFILE_DIR` | profile (default `$XDG_DATA_HOME/splash-browser/profile`) |
-| `SPLASH_ADBLOCK_DIR` | filter data (see above) |
-| `SPLASH_PAYWALL_DIR` | BPC's updated rules (see Paywalls) |
-| `SPLASH_EXTENSIONS_DIR` | installed extensions |
-| `SPLASH_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/splash-browser/favicons`) |
-| `SPLASH_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/splash-browser/bookmarks.json`) |
-| `SPLASH_DATABASE` | the browser's database (default `$XDG_DATA_HOME/splash-browser/browser.sqlite`) |
-| `SPLASH_OZONE` | Chromium's Ozone platform, default `wayland` |
-| `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |
-| `SPLASH_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
-| `SPLASH_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL |
-| `RUST_LOG` | logging, e.g. `splash_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/splash-browser/splash-browser.log` (the run before as `.old`) |
+| `SURF_PROFILE_DIR` | profile (default `$XDG_DATA_HOME/surf-browser/profile`) |
+| `SURF_ADBLOCK_DIR` | filter data (see above) |
+| `SURF_PAYWALL_DIR` | BPC's updated rules (see Paywalls) |
+| `SURF_EXTENSIONS_DIR` | installed extensions |
+| `SURF_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/surf-browser/favicons`) |
+| `SURF_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/surf-browser/bookmarks.json`) |
+| `SURF_DATABASE` | the browser's database (default `$XDG_DATA_HOME/surf-browser/browser.sqlite`) |
+| `SURF_OZONE` | Chromium's Ozone platform, default `wayland` |
+| `SURF_CEF_FLAGS` | extra Chromium switches, space-separated |
+| `SURF_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
+| `SURF_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL |
+| `RUST_LOG` | logging, e.g. `surf_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/surf-browser/surf-browser.log` (the run before as `.old`) |
 
-`splash-browser --selftest-dmabuf` checks the GPU frame path without CEF.
+`surf-browser --selftest-dmabuf` checks the GPU frame path without CEF.
 
 ## Known gaps
 
@@ -443,7 +466,7 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
 
 ## License
 
-GPL-3.0-or-later. `crates/splash-paywall/bpc/` is Bypass Paywalls Clean
+GPL-3.0-or-later. `crates/surf-paywall/bpc/` is Bypass Paywalls Clean
 (MIT, magnolia1234), with its DOMPurify (Apache-2.0 / MPL-2.0); their licence
-is in that folder. `crates/splash-cookies/isdcac/` is I Still Don't Care
+is in that folder. `crates/surf-cookies/isdcac/` is I Still Don't Care
 About Cookies (GPL-3.0, OhMyGuus and contributors).

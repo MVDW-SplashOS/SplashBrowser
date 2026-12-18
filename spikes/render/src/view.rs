@@ -280,7 +280,7 @@ pub fn build_window(app: &adw::Application, url: &str) {
 
     let window = adw::ApplicationWindow::builder()
         .application(app)
-        .title("SplashBrowser render spike")
+        .title("SurfBrowser render spike")
         .default_width(1280)
         .default_height(800)
         .content(&toolbar)

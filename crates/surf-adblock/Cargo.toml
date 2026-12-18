@@ -1,0 +1,13 @@
+[package]
+name = "surf-adblock"
+description = "Content blocking for SurfBrowser: Brave's adblock-rust engine, filter lists and resources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+adblock.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+log.workspace = true

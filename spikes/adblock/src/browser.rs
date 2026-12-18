@@ -85,7 +85,7 @@ wrap_app! {
         }
 
         fn browser_process_handler(&self) -> Option<BrowserProcessHandler> {
-            Some(SplashBrowserProcessHandler::new())
+            Some(SurfBrowserProcessHandler::new())
         }
 
         fn render_process_handler(&self) -> Option<RenderProcessHandler> {
@@ -95,7 +95,7 @@ wrap_app! {
 }
 
 wrap_browser_process_handler! {
-    struct SplashBrowserProcessHandler {}
+    struct SurfBrowserProcessHandler {}
 
     impl BrowserProcessHandler {
         fn on_context_initialized(&self) {

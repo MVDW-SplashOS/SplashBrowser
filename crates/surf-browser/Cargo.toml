@@ -1,0 +1,21 @@
+[package]
+name = "surf-browser"
+description = "SurfBrowser: a Chromium-based browser with a GTK4/libadwaita interface"
+repository = "https://github.com/MVDW-SplashOS/SurfBrowser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gtk.workspace = true
+adw.workspace = true
+surf-engine.workspace = true
+surf-ui.workspace = true
+surf-adblock.workspace = true
+surf-paywall.workspace = true
+serde_json.workspace = true
+log.workspace = true
+env_logger.workspace = true
+libc.workspace = true
+ureq.workspace = true

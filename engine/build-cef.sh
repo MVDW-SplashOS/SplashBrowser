@@ -11,7 +11,7 @@
 # first download leave half-cloned dependencies: delete the one gclient names
 # and run again. The archive ends up in
 # <work dir>/src/chromium/src/cef/binary_distrib/; publish it as the
-# SplashBrowser release cef-<version> (see the cef package in BuildScripts).
+# SurfBrowser release cef-<version> (see the cef package in BuildScripts).
 #
 # Not (yet) the full engine stack of README.md (ungoogled, Brave): stock CEF.
 set -euo pipefail

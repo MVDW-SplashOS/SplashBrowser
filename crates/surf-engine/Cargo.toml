@@ -1,0 +1,19 @@
+[package]
+name = "surf-engine"
+description = "SurfBrowser's web engine: CEF (windowless) behind a GTK4 WebView widget. The only crate that touches CEF."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+cef.workspace = true
+gtk.workspace = true
+khronos-egl.workspace = true
+glow.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+log.workspace = true
+surf-adblock.workspace = true
+surf-paywall.workspace = true
+surf-cookies.workspace = true
