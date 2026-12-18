@@ -68,7 +68,10 @@ the extension may do, and installs it. Chromium loads extensions only at
 start-up (`--load-extension`), so a change shows a "Restart" banner; a restart
 brings the open pages back. Installed extensions are in
 `$XDG_DATA_HOME/surf-browser/extensions` (`SURF_EXTENSIONS_DIR`), listed in
-`registry.json`. Menu → Extensions turns them on and off, removes them, adds
+`registry.json`. An installed copy's manifest loses `use_dynamic_url` (its
+per-session resource addresses don't load in CEF's pages, so pictures an
+extension puts in a page, like SponsorBlock's player buttons, would break).
+Menu → Extensions turns them on and off, removes them, adds
 one from a store link or ID, or loads an unpacked folder. Store extensions are
 checked for updates once a day; an update is used from the next start
 (`SURF_NO_EXTENSION_UPDATES` turns this off). The puzzle-piece button lists the

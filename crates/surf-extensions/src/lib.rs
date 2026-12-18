@@ -155,6 +155,7 @@ impl Registry {
                 }
                 let _ = std::fs::remove_dir_all(&old);
             }
+            fix_manifest(&path.join("current"));
             for leftover in ["new", "old"] {
                 let _ = std::fs::remove_dir_all(path.join(leftover));
             }
@@ -322,6 +323,7 @@ pub fn stage(root: &Path, id: &str, fetch: Fetch) -> Result<Staged, String> {
     let dir = root.join(id).join("new");
     let _ = std::fs::remove_dir_all(&dir);
     crx.unpack(&dir)?;
+    fix_manifest(&dir);
     let manifest = Manifest::read(&dir)?;
     Ok(Staged { id: id.to_string(), manifest, dir })
 }
@@ -349,12 +351,44 @@ pub fn stage_folder(root: &Path, id: &str, src: &Path) -> Result<Staged, String>
         let _ = std::fs::remove_dir_all(&dir);
         return Err(e);
     }
+    fix_manifest(&dir);
     let manifest = Manifest::read(&dir)?;
     if manifest.manifest_version < 2 {
         let _ = std::fs::remove_dir_all(&dir);
         return Err("manifest.json has no manifest_version".into());
     }
     Ok(Staged { id: id.to_string(), manifest, dir })
+}
+
+/// Makes an installed copy's manifest one Surf can serve.
+///
+/// `use_dynamic_url` in `web_accessible_resources` makes
+/// `runtime.getURL()` give addresses with a per-session id in place of the
+/// extension's; CEF's pages cannot load those, so pictures an extension
+/// puts in a page (SponsorBlock's player buttons) stay broken. Without it
+/// the resources are served at the extension's own address, which pages
+/// may load as before. Folders the user added are left as they are.
+pub fn fix_manifest(dir: &Path) {
+    let path = dir.join("manifest.json");
+    let Ok(text) = std::fs::read_to_string(&path) else { return };
+    if !text.contains("use_dynamic_url") {
+        return;
+    }
+    let Ok(mut value) = manifest::parse_json(&text) else { return };
+    let mut changed = false;
+    if let Some(list) = value["web_accessible_resources"].as_array_mut() {
+        for entry in list.iter_mut().filter_map(serde_json::Value::as_object_mut) {
+            changed |= entry.remove("use_dynamic_url").is_some();
+        }
+    }
+    if !changed {
+        return;
+    }
+    let Ok(out) = serde_json::to_string_pretty(&value) else { return };
+    match std::fs::write(&path, out) {
+        Ok(()) => log::info!("{}: no dynamic resource addresses", path.display()),
+        Err(e) => log::warn!("{}: {e}", path.display()),
+    }
 }
 
 /// Copies files and folders (no links; not Chromium's own `_metadata`,
@@ -437,6 +471,23 @@ pub fn id_from_input(input: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drops_dynamic_resource_urls() {
+        let dir = std::env::temp_dir().join(format!("surf-ext-fix-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let manifest = r#"{ "manifest_version": 3, "key": "abc",
+            "web_accessible_resources": [{ "resources": ["icons/a.svg"], "matches": ["<all_urls>"], "use_dynamic_url": true }] }"#;
+        std::fs::write(dir.join("manifest.json"), manifest).unwrap();
+        fix_manifest(&dir);
+        let v: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("manifest.json")).unwrap()).unwrap();
+        let entry = &v["web_accessible_resources"][0];
+        assert!(entry.get("use_dynamic_url").is_none());
+        assert_eq!(entry["resources"][0], "icons/a.svg");
+        assert_eq!(v["key"], "abc");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn versions() {
