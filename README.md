@@ -207,6 +207,17 @@ desktop portal when there is one, so the desktop's own chooser shows; on
 SplashOS the browser also forces that (`GDK_DEBUG=portals`), and SplashOS
 points the FileChooser portal at SplashFiles.
 
+### Drag and drop
+
+Pages take drops as in Chrome (`splash-engine/src/dnd.rs`): files from the
+file manager (uploads), links, text and HTML from other apps, read when the
+drag enters so the page's `dragover` sees them. What a page drags (a link, an
+image, selected text, a `draggable` element) is a real drag with the page's
+picture of it, offering the address, text and HTML to other apps; dropped
+back into a page it keeps the page's own data (custom `dataTransfer` types,
+so sortable lists work). A link dropped where the page does not take it
+opens in a new tab, as Chromium does.
+
 ### Dialogs and permissions
 
 What pages ask (`prompts.rs`, through the engine's `set_prompts`) shows as in
@@ -381,7 +392,7 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
   build with them (release `cef-158.0.7.2`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- Not handled yet: IME, drag and drop, DevTools.
+- Not handled yet: IME, DevTools.
 - Downloads: no pause/resume, and an interrupted download starts over.
 - Content blocking: no procedural cosmetic filters, and uBO's isolated-world
   scriptlets run in the page's world (see `spikes/adblock`).

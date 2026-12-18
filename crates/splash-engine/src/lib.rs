@@ -22,6 +22,7 @@
 
 mod adblock;
 mod client;
+mod dnd;
 mod downloads;
 mod egl;
 mod extension_tabs;

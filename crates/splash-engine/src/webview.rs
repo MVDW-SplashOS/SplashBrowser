@@ -123,7 +123,8 @@ mod imp {
         pub(super) size: Cell<(i32, i32)>,
         pub(super) scale: Cell<f64>,
         /// Last pointer position; scroll events carry none.
-        pub(super) pointer: Cell<(f64, f64)>,
+        pub(crate) pointer: Cell<(f64, f64)>,
+        pub(crate) dnd: crate::dnd::Target,
 
         pub(super) overlay: OnceCell<gtk::Overlay>,
         pub(super) picture: OnceCell<gtk::Picture>,
@@ -222,6 +223,7 @@ mod imp {
             *self.dmabuf_stats.borrow_mut() = Stats::new("dmabuf frames");
             obj.choose_frame_mode();
             obj.connect_input();
+            obj.connect_drop();
             obj.track_size();
         }
 
@@ -787,7 +789,7 @@ impl WebView {
 
     // ---- browser lifecycle (crate) ----------------------------------------
 
-    fn host(&self) -> Option<cef::BrowserHost> {
+    pub(crate) fn host(&self) -> Option<cef::BrowserHost> {
         self.imp().browser.borrow().as_ref().and_then(|b| b.host())
     }
 

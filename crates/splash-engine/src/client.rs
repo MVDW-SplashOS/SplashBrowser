@@ -314,6 +314,24 @@ wrap_render_handler! {
     }
 
     impl RenderHandler {
+        fn start_dragging(
+            &self,
+            _browser: Option<&mut Browser>,
+            drag_data: Option<&mut DragData>,
+            allowed_ops: DragOperationsMask,
+            x: ::std::os::raw::c_int,
+            y: ::std::os::raw::c_int,
+        ) -> ::std::os::raw::c_int {
+            let (Some(view), Some(data)) = (self.view.upgrade(), drag_data) else { return 0 };
+            view.start_drag(data, allowed_ops, x, y) as _
+        }
+
+        fn update_drag_cursor(&self, _browser: Option<&mut Browser>, operation: DragOperationsMask) {
+            if let Some(view) = self.view.upgrade() {
+                view.drag_operation(operation);
+            }
+        }
+
         fn view_rect(&self, _browser: Option<&mut Browser>, rect: Option<&mut Rect>) {
             let (w, h) = self.view.upgrade().map_or((800, 600), |v| v.logical_size());
             if let Some(rect) = rect {
