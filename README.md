@@ -1,6 +1,6 @@
 # Surf
 
-<p align="center"><img src="data/com.splashos.Surf.svg" width="128" alt="Surf's logo: the SplashOS wave with a surfer in its curl"></p>
+<p align="center"><img src="data/com.splashos.Surf.svg" width="128" alt="Surf's logo: a surfboard riding a breaking wave"></p>
 
 Surf is the SplashOS browser: Chromium (through CEF, windowless) under a native Rust
 GTK4/libadwaita interface, with built-in content blocking. The engine will be
