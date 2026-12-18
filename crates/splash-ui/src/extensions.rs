@@ -770,7 +770,7 @@ fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc
     let registry = registry();
     // (extension, icon, its default): as their toolbar buttons, the icons
     // the extensions set for the tab in front, each time the menu opens
-    let row_icons: Rc<RefCell<Vec<(String, gtk::Image, Option<gdk::Paintable>)>>> = Rc::default();
+    let row_icons: Rc<RefCell<Vec<RowIcon>>> = Rc::default();
     let (icons, b) = (row_icons.clone(), button.downgrade());
     popover.connect_show(move |_| {
         let Some(view) = b.upgrade().and_then(|b| current_tab(b.upcast_ref())) else { return };
@@ -905,6 +905,9 @@ fn extension_menu(
 /// Chrome sizes a popup to its page, from 25×25 up to 800×600.
 const POPUP_MIN: (i32, i32) = (25, 25);
 const POPUP_MAX: (i32, i32) = (800, 600);
+/// A row of the extensions menu: extension, its icon, the default one.
+type RowIcon = (String, gtk::Image, Option<gdk::Paintable>);
+
 fn show_popup(button: &gtk::Widget, url: &str) {
     // from the button inside a menu button: that closes any popover of its
     // own but its menu (the popup lasted a frame)
