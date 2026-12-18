@@ -168,6 +168,9 @@ mod imp {
         pub(super) tor: Cell<bool>,
         pub(super) context_menu: RefCell<Option<ContextMenu>>,
         pub(super) creating: Cell<bool>,
+        /// CEF was asked for the browser (creating no longer only waits
+        /// for the runtime or for Tor).
+        pub(super) requested: Cell<bool>,
         pub(super) pending_uri: RefCell<Option<String>>,
         pub(super) close_requested: Cell<bool>,
         /// No tab to extensions (an extension's popup).
@@ -582,7 +585,9 @@ impl WebView {
         }
         match self.host() {
             Some(host) => host.close_browser(1),
-            None if imp.creating.get() => {} // closed in attach_browser
+            // CEF is making it: closed in attach_browser
+            None if imp.creating.get() && imp.requested.get() => {}
+            // still waiting (for Tor, say): it is never made
             None => self.browser_closed(),
         }
     }
@@ -876,7 +881,7 @@ impl WebView {
         }
         let weak = self.downgrade();
         let create = move || {
-            if let Some(view) = weak.upgrade() {
+            if let Some(view) = weak.upgrade().filter(WebView::wants_browser) {
                 let uri = view.imp().pending_uri.take().unwrap_or_else(|| "about:blank".into());
                 crate::client::create_browser(&view, &uri);
             }
@@ -886,6 +891,18 @@ impl WebView {
             // a Tor page never starts before Tor can carry it
             if tor { crate::tor::when_connected(create) } else { create() }
         });
+    }
+
+    /// Whether a browser is still wanted: not when the page was closed
+    /// while it waited (for the runtime, or for Tor to connect).
+    pub(crate) fn wants_browser(&self) -> bool {
+        let imp = self.imp();
+        !imp.closed.get() && !imp.close_requested.get()
+    }
+
+    /// CEF is asked for the browser now: closing waits for it.
+    pub(crate) fn browser_requested(&self) {
+        self.imp().requested.set(true);
     }
 
     pub(crate) fn dmabuf_mode(&self) -> bool {
@@ -913,6 +930,7 @@ impl WebView {
         });
         let imp = self.imp();
         imp.creating.set(false);
+        imp.requested.set(false);
         log::debug!("browser {} created, frame mode {:?}", browser.identifier(), imp.mode.get());
         let id = browser.identifier();
         *imp.browser.borrow_mut() = Some(browser);
@@ -947,6 +965,7 @@ impl WebView {
         let imp = self.imp();
         imp.browser.borrow_mut().take();
         imp.creating.set(false);
+        imp.requested.set(false);
         if !imp.closed.replace(true) {
             imp.blitter.borrow_mut().take();
             if let Some(p) = imp.picture.get() {

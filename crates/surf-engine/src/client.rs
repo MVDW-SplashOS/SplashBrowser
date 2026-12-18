@@ -220,7 +220,7 @@ pub(crate) fn create_browser(view: &WebView, uri: &str) {
     if view.is_tor() {
         let (weak, uri) = (view.downgrade(), uri.to_owned());
         return with_tor_context(move |context| {
-            if let Some(view) = weak.upgrade() {
+            if let Some(view) = weak.upgrade().filter(WebView::wants_browser) {
                 create_browser_in(&view, &uri, context);
             }
         });
@@ -247,6 +247,7 @@ fn create_browser_in(view: &WebView, uri: &str, mut context: Option<RequestConte
         view.browser_closed();
         return;
     }
+    view.browser_requested();
     let ok = browser_host_create_browser(
         Some(&window_info),
         Some(&mut client),
