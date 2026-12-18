@@ -452,7 +452,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,792 @@
+@@ -0,0 +1,809 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -488,6 +488,9 @@
 +#include "extensions/browser/permissions/active_tab_permission_granter.h"
 +#include "extensions/common/api/extension_action/action_info.h"
 +#include "ui/base/accelerators/command.h"
++#include "ui/gfx/codec/png_codec.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/gfx/image/image_skia_rep.h"
 +#include "ui/base/models/menu_model.h"
 +#include "ui/menus/simple_menu_model.h"
 +#include "chrome/browser/extensions/extension_tab_util.h"
@@ -736,8 +739,22 @@
 +    icon = action->GetDeclarativeIcon(tab_id);
 +  }
 +  if (!icon.IsEmpty()) {
-+    scoped_refptr<base::RefCountedMemory> png = icon.As1xPNGBytes();
-+    if (png && png->size()) {
++    // The largest of its sizes: an icon set from one 32px image (Passbolt's
++    // login count) has only a 2x representation, and As1xPNGBytes() gave
++    // nothing for it. The toolbar scales it down (sharper on HiDPI).
++    const gfx::ImageSkia* skia = icon.ToImageSkia();
++    const gfx::ImageSkiaRep* best = nullptr;
++    for (const gfx::ImageSkiaRep& rep : skia->image_reps()) {
++      if (!best || rep.pixel_width() > best->pixel_width()) {
++        best = &rep;
++      }
++    }
++    std::optional<std::vector<uint8_t>> png;
++    if (best) {
++      png = gfx::PNGCodec::EncodeBGRASkBitmap(best->GetBitmap(),
++                                              /*discard_transparency=*/false);
++    }
++    if (png && !png->empty()) {
 +      result.Set("icon_png", base::Base64Encode(*png));
 +    }
 +  }
