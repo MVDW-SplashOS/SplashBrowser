@@ -237,6 +237,7 @@ fn create_browser_in(view: &WebView, uri: &str, mut context: Option<RequestConte
     };
     let mut client = client(view);
     let mut extra_info = crate::adblock::browser_extra_info();
+    crate::paywall::add_extra_info(&mut extra_info);
     if view.is_private() && context.is_none() {
         // never fall back to the user's profile (or a page without Tor)
         log::error!("cannot create the {} session", if view.is_tor() { "Tor" } else { "private" });
@@ -282,12 +283,16 @@ wrap_client! {
 
         fn on_process_message_received(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             let Some(message) = message else { return 0 };
+            let mut frame = frame;
+            if crate::paywall::on_browser_message(browser.as_deref(), frame.as_deref_mut(), message) {
+                return 1;
+            }
             (crate::query::on_browser_message(message)
                 || crate::media::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
                 || crate::pip::on_browser_message(self.view.upgrade(), frame.as_deref(), message)
@@ -459,11 +464,14 @@ wrap_load_handler! {
             }
         }
 
-        fn on_load_end(&self, _browser: Option<&mut Browser>, frame: Option<&mut Frame>, _status: ::std::os::raw::c_int) {
+        fn on_load_end(&self, browser: Option<&mut Browser>, frame: Option<&mut Frame>, _status: ::std::os::raw::c_int) {
             if let (Some(view), Some(frame)) = (self.view.upgrade(), frame)
                 && frame.is_main() == 1
             {
                 view.set_https_upgrade(None);
+                if let Some(browser) = browser {
+                    crate::paywall::on_load_end(browser, frame);
+                }
             }
         }
 
@@ -544,6 +552,7 @@ wrap_life_span_handler! {
                 settings.background_color = 0xff00_0000;
                 if let Some(extra_info) = extra_info {
                     *extra_info = crate::adblock::browser_extra_info();
+                    crate::paywall::add_extra_info(extra_info);
                 }
                 view.picture_in_picture_window(&popup, size);
                 return 0;

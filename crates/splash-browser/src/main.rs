@@ -107,8 +107,14 @@ fn main() -> ExitCode {
     }
     splash_engine::set_content_blocking(prefs.block_ads());
     splash_engine::set_https_first(prefs.https_first());
+    splash_engine::set_paywall_bypass(prefs.bypass_paywalls());
+    load_paywall_updates();
+    if prefs.bypass_paywalls() {
+        update_paywall_rules();
+    }
     prefs.connect_changed(|prefs| {
         splash_engine::set_https_first(prefs.https_first());
+        splash_engine::set_paywall_bypass(prefs.bypass_paywalls());
         log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });
         splash_engine::set_content_blocking(prefs.block_ads());
         if set_custom_filters(prefs.custom_filters()) {
@@ -373,6 +379,75 @@ fn check_lists() {
     }
 }
 
+/// Bypass Paywalls Clean's updated rules, as last fetched
+/// ($XDG_DATA_HOME/splash-browser/paywall/sites_updated.json).
+fn paywall_updates_file() -> PathBuf {
+    data_dir("SPLASH_PAYWALL_DIR", "paywall").join("sites_updated.json")
+}
+
+fn load_paywall_updates() {
+    if let Ok(text) = std::fs::read_to_string(paywall_updates_file()) {
+        splash_engine::set_paywall_updates(text);
+    }
+}
+
+/// BPC checks for updated rules every few hours; once a day is enough here
+/// (the package brings the rules of its BPC version).
+fn update_paywall_rules() {
+    if std::env::var_os("SPLASH_NO_LIST_UPDATES").is_some() {
+        return;
+    }
+    check_paywall_rules();
+    glib::timeout_add_seconds_local(6 * 3600, || {
+        check_paywall_rules();
+        glib::ControlFlow::Continue
+    });
+}
+
+fn check_paywall_rules() {
+    let file = paywall_updates_file();
+    let fresh = std::fs::metadata(&file)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < std::time::Duration::from_secs(24 * 3600));
+    if fresh {
+        return;
+    }
+    let spawned = std::thread::Builder::new().name("paywall rules".into()).spawn(move || {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(20))
+            .timeout(std::time::Duration::from_secs(60))
+            .build();
+        let text = agent
+            .get(splash_paywall::UPDATES_URL)
+            .call()
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.into_string().map_err(|e| e.to_string()));
+        // a JSON object of rules, or the copy in use stays
+        let checked = text.and_then(|t| match serde_json::from_str::<serde_json::Value>(&t) {
+            Ok(serde_json::Value::Object(_)) => Ok(t),
+            _ => Err("not a rules file".into()),
+        });
+        let saved = checked.and_then(|t| {
+            let dir = file.parent().map(PathBuf::from).unwrap_or_default();
+            let tmp = dir.join(".sites_updated.json.part");
+            std::fs::create_dir_all(&dir)
+                .and_then(|()| std::fs::write(&tmp, &t))
+                .and_then(|()| std::fs::rename(&tmp, &file))
+                .map(|()| t)
+                .map_err(|e| e.to_string())
+        });
+        match saved {
+            Ok(text) => glib::MainContext::default().invoke(move || splash_engine::set_paywall_updates(text)),
+            Err(e) => log::warn!("paywall: cannot update the rules: {e}"),
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("paywall: cannot start the rules update: {e}");
+    }
+}
+
 /// The user's own rules (Settings > Browser > Custom Rules).
 static CUSTOM_FILTERS: Mutex<String> = Mutex::new(String::new());
 /// Filter builds started; only the newest one's result is used.
@@ -454,7 +529,7 @@ fn engine_config() -> splash_engine::Config {
 /// the fact. Rust panics are logged too.
 fn init_logging() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or(
-        "warn,splash_browser=info,splash_ui=info,splash_engine=info,splash_extensions=info,splash_adblock=info",
+        "warn,splash_browser=info,splash_ui=info,splash_engine=info,splash_extensions=info,splash_adblock=info,splash_paywall=info",
     ))
     .init();
     if let Some(file) = log_file() {

@@ -104,6 +104,7 @@ crates/
   splash-ui/        windows, tabs, address bar (libadwaita); no CEF types
   splash-engine/    WebView widget + CEF runtime: the only crate that touches CEF
   splash-adblock/   content blocking (Brave's adblock-rust), no CEF
+  splash-paywall/   paywall bypass: Bypass Paywalls Clean's rules in Rust, no CEF
   splash-extensions/ installing Chrome extensions (CRX3, Web Store), no CEF
 engine/             Chromium/CEF/ungoogled/Brave version pins, patch-stack tools
 spikes/             frozen experiments with results (render, patch-stack,
@@ -242,12 +243,52 @@ message). A download that fails, or isn't what it should be, leaves the old
 copy in place. `SPLASH_NO_LIST_UPDATES` turns this off. The package's own
 copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 
+### Paywalls
+
+News sites' paywalls are bypassed with the rules of
+[Bypass Paywalls Clean](https://gitflic.ru/project/magnolia1234/bypass-paywalls-firefox-clean)
+(BPC, MIT), on by default for every site BPC knows (Settings > Bypass
+Paywalls). BPC is an extension; here its background script is Rust
+(`crates/splash-paywall`, used by the engine's `paywall.rs`), as content
+blocking is Brave's Rust engine and not uBlock Origin:
+
+- requests: a site's paywall scripts and paywall services (Piano, Poool,
+  Zephr, …) are cancelled; sites that let search engines read get
+  Googlebot's or Bingbot's user agent and a Google referer; cookies are
+  held back where the rule says so; Google AMP pages open the page itself;
+- pages whose inline scripts are the paywall get a
+  `Content-Security-Policy: script-src *` (a `<meta>` in front of the page,
+  as CEF can't change response headers);
+- the cookies a site counts articles with go once its page loaded (consent
+  cookies stay);
+- BPC's page scripts (a fix per site, ~500 KB of JavaScript: they edit the
+  page, as uBO's scriptlets do) run when the page loaded, inside a function
+  of their own; what they ask the extension for (a fetch, e.g. from
+  archive.today, or "this site is part of group X") the browser answers. Its
+  fetches carry no cookies, are only made for pages BPC works on and never
+  go to this machine or the local network; in Tor windows they go through
+  Tor.
+
+`crates/splash-paywall/bpc/` is BPC as imported (rules as JSON, page
+scripts, licence). To update it, from a BPC source tree:
+
+```sh
+python3 -I crates/splash-paywall/tools/import_bpc.py <bypass-paywalls-firefox-clean>
+```
+
+The importer stops when the parts of BPC's background script that
+`rules.rs` mirrors (which language script a site gets, built-in URL
+restrictions) changed. BPC's updated rules (`sites_updated.json`) are fetched
+once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
+`SPLASH_PAYWALL_DIR`), as BPC does; `SPLASH_NO_LIST_UPDATES` turns this off.
+
 ### Environment
 
 | variable | effect |
 |---|---|
 | `SPLASH_PROFILE_DIR` | profile (default `$XDG_DATA_HOME/splash-browser/profile`) |
 | `SPLASH_ADBLOCK_DIR` | filter data (see above) |
+| `SPLASH_PAYWALL_DIR` | BPC's updated rules (see Paywalls) |
 | `SPLASH_EXTENSIONS_DIR` | installed extensions |
 | `SPLASH_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/splash-browser/favicons`) |
 | `SPLASH_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/splash-browser/bookmarks.json`) |
@@ -297,4 +338,6 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 
 ## License
 
-GPL-3.0-or-later.
+GPL-3.0-or-later. `crates/splash-paywall/bpc/` is Bypass Paywalls Clean
+(MIT, magnolia1234), with its DOMPurify (Apache-2.0 / MPL-2.0); their licence
+is in that folder.

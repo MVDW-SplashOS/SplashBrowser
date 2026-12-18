@@ -99,12 +99,26 @@ fn request_type(rt: sys::cef_resource_type_t) -> Option<&'static str> {
     })
 }
 
-/// Called on the network thread.
+/// Called on the network thread: content blocking and the paywall bypass
+/// (paywall.rs) for one request; `None` when neither has anything to do.
 pub(crate) fn request_handler(
     frame: Option<&Frame>,
     request: &Request,
     initiator: Option<&CefString>,
 ) -> Option<ResourceRequestHandler> {
+    let paywall = crate::paywall::request(frame, request, initiator);
+    // a request the bypass cancels needs no filter check
+    let action = match &paywall {
+        Some(p) if p.change.cancel => None,
+        _ => decide(frame, request, initiator),
+    };
+    if action.is_none() && paywall.is_none() {
+        return None;
+    }
+    Some(BlockedRequest::new(action.map(Arc::new), paywall.map(Arc::new)))
+}
+
+fn decide(frame: Option<&Frame>, request: &Request, initiator: Option<&CefString>) -> Option<Action> {
     let blocker = blocker()?;
     let rtype = request_type(*request.resource_type().as_ref())?;
     let url = CefString::from(&request.url()).to_string();
@@ -124,7 +138,7 @@ pub(crate) fn request_handler(
         Decision::Respond { mime, body } => Action::Respond(mime, Arc::new(body)),
     };
     log::debug!("adblock {rtype} {url}: {action:?}");
-    Some(BlockedRequest::new(Arc::new(action)))
+    Some(action)
 }
 
 enum Action {
@@ -145,7 +159,8 @@ impl std::fmt::Debug for Action {
 
 wrap_resource_request_handler! {
     struct BlockedRequest {
-        action: Arc<Action>,
+        action: Option<Arc<Action>>,
+        paywall: Option<Arc<crate::paywall::Paywall>>,
     }
 
     impl ResourceRequestHandler {
@@ -157,14 +172,16 @@ wrap_resource_request_handler! {
             _callback: Option<&mut Callback>,
         ) -> ReturnValue {
             use sys::cef_return_value_t as RV;
-            match &*self.action {
-                Action::Block => return ReturnValue::from(RV::RV_CANCEL),
-                Action::Rewrite(to) => {
-                    if let Some(request) = request {
-                        request.set_url(Some(&to.as_str().into()));
-                    }
-                }
-                Action::Respond(..) => {}
+            let Some(request) = request else { return ReturnValue::from(RV::RV_CONTINUE) };
+            if let Some(p) = &self.paywall
+                && crate::paywall::before_load(p, request)
+            {
+                return ReturnValue::from(RV::RV_CANCEL);
+            }
+            match self.action.as_deref() {
+                Some(Action::Block) => return ReturnValue::from(RV::RV_CANCEL),
+                Some(Action::Rewrite(to)) => request.set_url(Some(&to.as_str().into())),
+                _ => {}
             }
             ReturnValue::from(RV::RV_CONTINUE)
         }
@@ -175,11 +192,34 @@ wrap_resource_request_handler! {
             _frame: Option<&mut Frame>,
             _request: Option<&mut Request>,
         ) -> Option<ResourceHandler> {
-            match &*self.action {
-                Action::Respond(mime, body) => {
+            match self.action.as_deref() {
+                Some(Action::Respond(mime, body)) => {
                     Some(StubResponse::new(mime.clone(), body.clone(), Arc::new(Mutex::new(0))))
                 }
                 _ => None,
+            }
+        }
+
+        fn cookie_access_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+        ) -> Option<CookieAccessFilter> {
+            self.paywall.as_ref().filter(|p| p.change.no_cookies).map(|_| crate::paywall::NoCookies::new())
+        }
+
+        fn resource_response_filter(
+            &self,
+            _browser: Option<&mut Browser>,
+            _frame: Option<&mut Frame>,
+            _request: Option<&mut Request>,
+            response: Option<&mut Response>,
+        ) -> Option<ResponseFilter> {
+            if self.paywall.as_ref().is_some_and(|p| p.no_inline_scripts) {
+                crate::paywall::csp_filter(response)
+            } else {
+                None
             }
         }
     }
@@ -298,6 +338,11 @@ wrap_render_process_handler! {
             _source_process: ProcessId,
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
+            if let Some(message) = message.as_deref()
+                && crate::paywall::on_renderer_message(message)
+            {
+                return 1;
+            }
             if let Some(message) = message.as_deref().filter(|m| CefString::from(&m.name()).to_string() == UPDATE) {
                 if let Some(args) = message.argument_list() {
                     take_cosmetic(args.int(0), || Some((binary_arg(&args, 1)?, binary_arg(&args, 2)?)));
@@ -317,6 +362,7 @@ wrap_render_process_handler! {
             extra_info: Option<&mut DictionaryValue>,
         ) {
             let Some(info) = extra_info else { return };
+            crate::paywall::on_browser_created(info);
             let version = info.int(Some(&KEY_VERSION.into()));
             take_cosmetic(version, || Some((binary(info, KEY_COSMETIC)?, binary(info, KEY_RESOURCES)?)));
         }
@@ -335,7 +381,7 @@ wrap_render_process_handler! {
 
         fn on_context_created(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             context: Option<&mut V8Context>,
         ) {
@@ -343,6 +389,7 @@ wrap_render_process_handler! {
             crate::store::on_context_created(frame, context);
             crate::media::on_context_created(frame, context);
             crate::pip::on_context_created(frame, context);
+            crate::paywall::on_context_created(browser.as_deref(), frame, context);
             let Some(cosmetic) = cosmetic() else { return };
             let url = CefString::from(&frame.url()).to_string();
             if !(url.starts_with("http://") || url.starts_with("https://")) {

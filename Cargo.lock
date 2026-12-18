@@ -162,6 +162,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
 
 [[package]]
+name = "bit-set"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08807e080ed7f9d5433fa9b275196cfc35414f66a0c79d864dc51a0d825231a3"
+dependencies = [
+ "bit-vec",
+]
+
+[[package]]
+name = "bit-vec"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5e764a1d40d510daf35e07be9eb06e75770908c27d411ee6c92109c9840eaaf7"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -544,6 +559,17 @@ name = "fallible-streaming-iterator"
 version = "0.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
+
+[[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
 
 [[package]]
 name = "field-offset"
@@ -1776,8 +1802,10 @@ dependencies = [
  "libadwaita",
  "libc",
  "log",
+ "serde_json",
  "splash-adblock",
  "splash-engine",
+ "splash-paywall",
  "splash-ui",
  "ureq 2.12.1",
 ]
@@ -1794,6 +1822,7 @@ dependencies = [
  "log",
  "serde_json",
  "splash-adblock",
+ "splash-paywall",
 ]
 
 [[package]]
@@ -1805,6 +1834,15 @@ dependencies = [
  "ring",
  "serde_json",
  "zip",
+]
+
+[[package]]
+name = "splash-paywall"
+version = "0.2.0"
+dependencies = [
+ "fancy-regex",
+ "log",
+ "serde_json",
 ]
 
 [[package]]

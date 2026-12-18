@@ -260,6 +260,16 @@ impl Prefs {
         self.get("block-ads").as_bool().unwrap_or(true)
     }
 
+    /// Hide cookie consent banners (I don't care about cookies).
+    pub fn block_cookie_banners(&self) -> bool {
+        self.get("block-cookie-banners").as_bool().unwrap_or(true)
+    }
+
+    /// Bypass paywalls (Bypass Paywalls Clean).
+    pub fn bypass_paywalls(&self) -> bool {
+        self.get("bypass-paywalls").as_bool().unwrap_or(true)
+    }
+
     /// Try https:// first for http:// addresses.
     pub fn https_first(&self) -> bool {
         self.get("https-first").as_bool().unwrap_or(true)

@@ -15,6 +15,7 @@ splash-engine = { path = "crates/splash-engine" }
 splash-ui = { path = "crates/splash-ui" }
 splash-adblock = { path = "crates/splash-adblock" }
 splash-extensions = { path = "crates/splash-extensions" }
+splash-paywall = { path = "crates/splash-paywall" }
 # Must match the CEF the engine is built against (see .cargo/config.toml).
 cef = "=158.1.1"
 gtk = { package = "gtk4", version = "0.9.7", features = ["v4_16"] }
@@ -28,5 +29,7 @@ log = "0.4"
 env_logger = "0.11"
 serde_json = "1"
 base64 = "0.22"
+# Bypass Paywalls Clean's rules are JavaScript regular expressions (lookahead)
+fancy-regex = "0.21"
 # filter list updates (rustls, as in SplashOS Downloads)
 ureq = { version = "2", default-features = false, features = ["tls"] }

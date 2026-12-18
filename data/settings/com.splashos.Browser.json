@@ -81,6 +81,13 @@
           "default": true
         },
         {
+          "key": "bypass-paywalls",
+          "type": "switch",
+          "title": "Bypass Paywalls",
+          "subtitle": "Reads news sites’ articles past their paywall, with the rules of Bypass Paywalls Clean",
+          "default": true
+        },
+        {
           "key": "custom-filters",
           "type": "lines",
           "title": "Custom Rules",
