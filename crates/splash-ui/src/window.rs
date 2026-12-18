@@ -24,7 +24,7 @@ use crate::history;
 use crate::omnibox;
 use crate::prefs::{self, Prefs};
 use crate::tab_groups::{self, Edit, Group, GroupId};
-use crate::{address, downloads, extensions, favicons, site_info, ui, widevine};
+use crate::{address, devtools, downloads, extensions, favicons, site_info, ui, widevine};
 
 /// App actions the windows use (registered by the app, which owns windows):
 /// `app.open-window` with `(session, uri)` ([`Session::code`]).
@@ -236,6 +236,7 @@ impl BrowserWindow {
         page.append(Some("Save Page…"), Some("win.save-page"));
         page.append(Some("History"), Some("win.history"));
         page.append(Some("Downloads"), Some("win.downloads"));
+        page.append(Some("Developer Tools"), Some("win.devtools"));
         menu.append_section(None, &page);
         let rest = gio::Menu::new();
         if !private {
@@ -722,6 +723,9 @@ impl Inner {
         );
 
         ui::action(app, w, "win", "bookmark-page", &["<Control>d"], with(|s| s.bookmark_current()));
+        ui::action(app, w, "win", "devtools", &["F12", "<Control><Shift>i"], with(|s| s.devtools(devtools::Open::Toggle)));
+        ui::action(app, w, "win", "devtools-console", &["<Control><Shift>j"], with(|s| s.devtools(devtools::Open::Console)));
+        ui::action(app, w, "win", "devtools-pick", &["<Control><Shift>c"], with(|s| s.devtools(devtools::Open::Pick)));
         let store = bookmarks::store();
         let bar_action = gio::SimpleAction::new_stateful("bookmarks-bar", None, &store.bar_visible().to_variant());
         bar_action.connect_activate(|a, _| {
@@ -1440,7 +1444,16 @@ impl Inner {
             }
         });
         let wrapped = crate::error_page::wrap(&view, search);
-        let page = self.tab_view.append(&wrapped);
+        // DevTools docks beside the page (devtools::show)
+        let dock = gtk::Paned::builder()
+            .orientation(gtk::Orientation::Horizontal)
+            .start_child(&wrapped)
+            .resize_start_child(true)
+            .shrink_start_child(false)
+            .resize_end_child(false)
+            .shrink_end_child(false)
+            .build();
+        let page = self.tab_view.append(&dock);
         page.set_title(NEW_TAB_TITLE);
         // the window the tab is in now: tabs move between windows (dragged)
         let owner: Owner = Rc::new(RefCell::new(Rc::downgrade(self)));
@@ -1702,6 +1715,12 @@ impl Inner {
             }
             Command::SavePage => downloads::save_page(self.window.upcast_ref(), view),
             Command::BookmarkPage => self.bookmark_current(),
+            Command::Inspect(x, y) => {
+                let page = self.tabs.borrow().iter().find(|t| t.view == *view).map(|t| t.page.clone());
+                if let Some(page) = page {
+                    self.devtools_for(&page, devtools::Open::InspectAt(x, y));
+                }
+            }
         }
     }
 
@@ -2428,6 +2447,17 @@ impl Inner {
 
     fn tab_for_page(&self, page: &adw::TabPage) -> Option<WebView> {
         self.tabs.borrow().iter().find(|t| &t.page == page).map(|t| t.view.clone())
+    }
+
+    /// DevTools for the tab in front.
+    fn devtools(&self, how: devtools::Open) {
+        let Some(page) = self.tab_view.selected_page() else { return };
+        self.devtools_for(&page, how);
+    }
+
+    fn devtools_for(&self, page: &adw::TabPage, how: devtools::Open) {
+        let (Some(view), Some(dock)) = (self.tab_for_page(page), page.child().downcast::<gtk::Paned>().ok()) else { return };
+        devtools::show(&dock, &view, how);
     }
 
     fn current(&self) -> Option<WebView> {

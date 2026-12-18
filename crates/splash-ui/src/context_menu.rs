@@ -21,6 +21,8 @@ pub enum Command {
     Search(String),
     BookmarkPage,
     SavePage,
+    /// DevTools on the element at this point of the view.
+    Inspect(i32, i32),
 }
 
 /// Longest selection quoted in "Search for …".
@@ -158,6 +160,12 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
             model.append_section(None, &section);
         }
     }
+
+    // as in Chrome, last in every menu
+    let s = gio::Menu::new();
+    let (run1, x, y) = (run.clone(), menu.x, menu.y);
+    add(&s, "Inspect", "inspect", true, Box::new(move || run1(Command::Inspect(x, y))));
+    model.append_section(None, &s);
 
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("ctx", Some(&actions));

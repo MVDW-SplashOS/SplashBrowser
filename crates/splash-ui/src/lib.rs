@@ -5,6 +5,7 @@ pub mod address;
 pub mod bookmarks;
 mod context_menu;
 mod db;
+mod devtools;
 pub mod download_list;
 pub mod downloads;
 mod error_page;

@@ -22,6 +22,7 @@
 
 mod adblock;
 mod client;
+mod devtools;
 mod dnd;
 mod downloads;
 mod egl;
@@ -57,6 +58,7 @@ pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
+pub use devtools::{DevTools, ListenerId};
 pub use prompts::{
     JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, reset_site_permissions, set_prompts,
     site_permissions,

@@ -207,6 +207,27 @@ desktop portal when there is one, so the desktop's own chooser shows; on
 SplashOS the browser also forces that (`GDK_DEBUG=portals`), and SplashOS
 points the FileChooser portal at SplashFiles.
 
+### DevTools
+
+DevTools is the browser's own, in GTK and libadwaita
+(`splash-ui/src/devtools/`), not Chrome's web front end: docked beside the
+page, one per tab, speaking the Chrome DevTools Protocol to it
+(`splash-engine/src/devtools.rs`). F12 or Ctrl+Shift+I opens and closes it
+(also Developer Tools in the menu), Ctrl+Shift+J opens the Console,
+Ctrl+Shift+C picks an element, and Inspect in the page's menu shows the
+element under the pointer.
+
+- Elements: the DOM as a tree, kept current as the page changes; the element
+  under the pointer highlighted in the page; its matched rules (with their
+  file and line) and computed style. Right click: copy its HTML, scroll to
+  it, delete it.
+- Console: the page's messages (also those from before it opened), errors
+  and failed loads, with objects to open; a JavaScript prompt with history
+  and the console helpers (`$0` is the selected element).
+- Network: the page's requests from when it opens (reload for all), with
+  status, type, size and time, filters, and each one's headers and response
+  (images shown, JSON formatted).
+
 ### Input methods
 
 Input methods (Chinese, Japanese and Korean IMEs, the compositor's
@@ -403,7 +424,9 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
   build with them (release `cef-158.0.7.3`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- Not handled yet: DevTools.
+- DevTools has Elements, Console and Network, not Chrome's Sources
+  (debugger), Performance, Memory or Application panels; styles are shown,
+  not edited.
 - Downloads: no pause/resume, and an interrupted download starts over.
 - Content blocking: no procedural cosmetic filters, and uBO's isolated-world
   scriptlets run in the page's world (see `spikes/adblock`).
