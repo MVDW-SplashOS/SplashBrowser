@@ -131,8 +131,10 @@ calls to Surf instead.
   42 and later). Chromium's sandbox needs unprivileged user namespaces there
   (it cannot carry the setuid helper); where the system forbids them (Ubuntu's
   AppArmor rules, for one) pages run without it and Surf says so on stderr.
-  `packaging/appimage/build-appimage.sh` makes it from a release build and
-  SplashOS's CEF build.
+  To make one from a checkout, run `packaging/appimage/build-appimage.sh`
+  with no arguments: it builds the release binary, takes the CEF that cargo
+  builds against, and writes `Surf-x86_64.AppImage` at the top of the
+  repository (`--help` for the paths it can be given).
 
 Until 0.3.0 Surf was called SplashBrowser (`com.splashos.Browser`). Its
 first start moves the old profile, bookmarks, history, cache and settings

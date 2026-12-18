@@ -2,3 +2,4 @@
 /.cef/
 spikes/*/target/
 __pycache__/
+/Surf-x86_64.AppImage

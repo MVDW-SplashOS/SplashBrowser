@@ -1,13 +1,22 @@
 #!/bin/sh
 # Packs Surf as an AppImage, for systems other than SplashOS.
 #
-#   build-appimage.sh BINARY CEF_DIR OUTPUT [ADBLOCK_DIR]
+#   build-appimage.sh [BINARY [CEF_DIR [OUTPUT [ADBLOCK_DIR]]]]
 #
-# BINARY: a release build of surf-browser. CEF_DIR: SplashOS's CEF build
-# (the cef-<version> release of this repository, or /usr/lib/cef): its
-# runtime files go next to the binary, as in the distro package. ADBLOCK_DIR:
-# resources.json and lists/ (the release tarball's adblock/), so content
-# blocking works from the first start. Needs appimagetool (APPIMAGETOOL=).
+# With no arguments it packs this checkout: it runs `cargo build --release`
+# and writes Surf-x86_64.AppImage at the top of the repository.
+#
+# BINARY: a release build of surf-browser (default: built now, in target/).
+# CEF_DIR: SplashOS's CEF build (the cef-<version> release of this
+# repository, or /usr/lib/cef; default: CEF_PATH from .cargo/config.toml,
+# the one cargo builds against): its runtime files go next to the binary,
+# as in the distro package. OUTPUT: the AppImage (default
+# Surf-x86_64.AppImage in the repository). ADBLOCK_DIR: resources.json and
+# lists/ (the release tarball's adblock/; default: adblock/ in the
+# repository when there is one), so content blocking works from the first
+# start; without it Surf downloads the lists when it starts.
+# appimagetool: APPIMAGETOOL=, or the one on PATH, or downloaded once into
+# ~/.cache/surf-appimage.
 #
 # Bundled: the libraries the browser and CEF need, except the ones every
 # system has (excludelist, plus gdk-pixbuf, whose loaders are the system's,
@@ -17,11 +26,53 @@
 # is at least as new as the build machine's.
 set -eu
 
-[ $# -ge 3 ] || { echo "usage: $0 BINARY CEF_DIR OUTPUT [ADBLOCK_DIR]" >&2; exit 2; }
-bin=$1 cef=$2 out=$3 adblock=${4:-}
+case "${1:-}" in -h|--help)
+    sed -n '2,/^set -eu/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit 0 ;;
+esac
+[ $# -le 4 ] || { echo "usage: $0 [BINARY [CEF_DIR [OUTPUT [ADBLOCK_DIR]]]]" >&2; exit 2; }
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
-tool=${APPIMAGETOOL:-appimagetool}
+
+bin=${1:-}
+if [ -z "$bin" ]; then
+    (cd "$repo" && cargo build --release -p surf-browser)
+    bin=$repo/target/release/surf-browser
+fi
+cef=${2:-}
+if [ -z "$cef" ]; then
+    rel=$(sed -n 's/^CEF_PATH *= *{ *value *= *"\([^"]*\)".*/\1/p' "$repo/.cargo/config.toml")
+    cef=$repo/${rel:-.cef}
+fi
+out=${3:-$repo/Surf-x86_64.AppImage}
+adblock=${4:-}
+if [ $# -lt 4 ] && [ -f "$repo/adblock/resources.json" ]; then
+    adblock=$repo/adblock
+fi
+for f in "$bin" "$cef/libcef.so"; do
+    [ -e "$f" ] || { echo "$0: missing $f" >&2; exit 1; }
+done
+case $out in /*) ;; *) out=$PWD/$out ;; esac
+
+tool=${APPIMAGETOOL:-}
+if [ -z "$tool" ]; then
+    if command -v appimagetool > /dev/null; then
+        tool=appimagetool
+    else
+        tool=${XDG_CACHE_HOME:-$HOME/.cache}/surf-appimage/appimagetool
+        if [ ! -x "$tool" ]; then
+            echo "downloading appimagetool to $tool"
+            mkdir -p "$(dirname "$tool")"
+            curl -fL --retry 3 -o "$tool.part" \
+                https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+            chmod +x "$tool.part" && mv "$tool.part" "$tool"
+        fi
+    fi
+fi
+# appimagetool is an AppImage too: without FUSE it unpacks itself
+command -v fusermount > /dev/null || command -v fusermount3 > /dev/null || export APPIMAGE_EXTRACT_AND_RUN=1
+echo "binary $bin"
+echo "CEF    $cef"
+echo "output $out"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
