@@ -894,11 +894,15 @@ const POPUP_MAX: (i32, i32) = (800, 600);
 /// counts. Positioned elements (tooltips, hidden menus) don't. Also how far
 /// the page overflows now, at the popup's height (`w`x`h`x`over`): a page
 /// whose height follows the window's measures too small that way, and would
-/// scroll (Passbolt's login form). Not the width: a vertical scrollbar
-/// takes some, and the popup would grow by it.
+/// scroll. Only what scrolls (the page, `overflow: auto` boxes): text
+/// fields and clipped text overflow by a few pixels at any size, and the
+/// popup grew by those forever (Passbolt). Not the width: a vertical
+/// scrollbar takes some, and the popup would grow by it.
 const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document.body; if (!b) return '0x0x0'; \
-    let eh = 0; const els = [d, b, ...b.getElementsByTagName('*')].slice(0, 3000); \
-    for (const e of els) eh = Math.max(eh, e.scrollHeight - e.clientHeight); \
+    let eh = d.scrollHeight - d.clientHeight; const kids = b.getElementsByTagName('*'); \
+    for (let i = 0; i < kids.length && i < 3000; i++) { const e = kids[i]; \
+      if (e.scrollHeight - e.clientHeight <= eh || e.matches('input, textarea, select')) continue; \
+      const o = getComputedStyle(e).overflowY; if (o === 'auto' || o === 'scroll') eh = e.scrollHeight - e.clientHeight; } \
     const saved = d.getAttribute('style'); \
     d.style.setProperty('width', 'max-content', 'important'); \
     d.style.setProperty('height', '0', 'important'); d.style.setProperty('min-height', '0', 'important'); \
@@ -954,6 +958,9 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     // the least size at which the page did not overflow: the popup never
     // goes back below it (it would overflow again: back and forth)
     let floor = Rc::new(Cell::new(0));
+    // the overflow the popup last grew by, at which height: if growing did
+    // not shrink it, it follows the popup's size and growing is given up
+    let grew = Rc::new(Cell::new(None::<(i32, i32)>));
     // measurements since it opened: shown when one changes nothing, or at
     // the latest after a second (a page that keeps changing)
     let ticks = Rc::new(Cell::new(0u32));
@@ -963,13 +970,25 @@ fn show_popup(button: &gtk::Widget, url: &str) {
         if view.is_loading() {
             return glib::ControlFlow::Continue;
         }
-        let (held, floor, ticks) = (frame.downgrade(), floor.clone(), ticks.clone());
+        let (held, floor, ticks, grew) = (frame.downgrade(), floor.clone(), ticks.clone(), grew.clone());
         view.evaluate(SIZE_JS, move |size| {
             let (Some(frame), Some(size)) = (held.upgrade(), size) else { return };
             let n: Vec<i32> = size.split('x').filter_map(|v| v.parse().ok()).collect();
             let [w, h, over] = n[..] else { return };
-            if over > 0 && frame.height() > 0 {
-                floor.set(floor.get().max(frame.height() + over));
+            let now = frame.height();
+            match grew.get() {
+                // given up
+                Some((-1, _)) => {}
+                // grown, and it overflows as much: back, and no more
+                Some((by, at)) if now > at && over >= by => {
+                    floor.set(at);
+                    grew.set(Some((-1, 0)));
+                }
+                _ if over > 1 && now > 0 && now < POPUP_MAX.1 => {
+                    floor.set(floor.get().max(now + over));
+                    grew.set(Some((over, now)));
+                }
+                _ => {}
             }
             let want = (w.clamp(POPUP_MIN.0, POPUP_MAX.0), h.max(floor.get()).clamp(POPUP_MIN.1, POPUP_MAX.1));
             let changed = frame.size_request() != want;
