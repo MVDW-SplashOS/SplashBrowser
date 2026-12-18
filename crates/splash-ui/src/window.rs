@@ -163,6 +163,8 @@ pub(crate) struct Inner {
     circuit: Option<gtk::Button>,
     /// The shield at the end of the address bar (shields.rs).
     shield: gtk::MenuButton,
+    /// The main menu's zoom percentage (also resets the zoom).
+    zoom_label: gtk::Button,
     /// The window waits for every page to close before it goes away.
     closing: Cell<bool>,
 }
@@ -209,6 +211,11 @@ impl BrowserWindow {
         address.append(&shield);
         nav.append(&address);
         let menu = gio::Menu::new();
+        let zoom = gio::Menu::new();
+        let zoom_item = gio::MenuItem::new(None, None);
+        zoom_item.set_attribute_value("custom", Some(&"zoom".to_variant()));
+        zoom.append_item(&zoom_item);
+        menu.append_section(None, &zoom);
         let windows = gio::Menu::new();
         windows.append(Some("New Window"), Some("app.new-window"));
         windows.append(Some("New Private Window"), Some("app.new-private-window"));
@@ -242,6 +249,10 @@ impl BrowserWindow {
             .menu_model(&menu)
             .primary(true)
             .build();
+        let (zoom_row, zoom_label) = zoom_row();
+        if let Some(popover) = menu_button.popover().and_downcast::<gtk::PopoverMenu>() {
+            popover.add_child(&zoom_row, "zoom");
+        }
         // not on SplashOS: the browser's own downloads, once there are any
         if !crate::on_splashos() {
             nav.append(&crate::download_list::toolbar_button());
@@ -267,15 +278,15 @@ impl BrowserWindow {
         start.append(&gtk::WindowControls::new(gtk::PackType::Start));
         strip.append(&gtk::WindowHandle::builder().child(&start).build());
         if session == Session::Tor {
-            start.append(&crate::tor_page::strip_icon());
+            start.append(&crate::tor_page::strip_badge());
         } else if private {
-            let icon = gtk::Image::builder()
-                .icon_name(PRIVATE_ICON)
-                .pixel_size(16)
-                .tooltip_text("Private window: pages leave no history, cookies or site data behind")
-                .css_classes(["private-icon"])
-                .build();
-            start.append(&icon);
+            start.append(&window_badge(
+                PRIVATE_ICON,
+                "Private Window",
+                "Pages you visit here are not kept in your history, and their cookies, site data and cache \
+                 are deleted when you close the last private window.\n\nPrivate doesn't make you invisible: \
+                 sites, your network and your internet provider can still see what you do.",
+            ));
         }
         // The new-tab button follows the last tab (the tab bar takes only
         // the room its tabs need, and scrolls when they don't fit); the rest
@@ -365,6 +376,7 @@ impl BrowserWindow {
             session,
             circuit,
             shield,
+            zoom_label,
             closing: Cell::new(false),
         });
         inner.connect(app);
@@ -449,11 +461,68 @@ fn fit_tabs(tab_bar: &adw::TabBar) {
 /// blank tabs).
 pub(crate) const PRIVATE_ICON: &str = "user-not-tracked-symbolic";
 
+/// The badge at the start of a private or Tor window's tab strip: a button
+/// the size of the new-tab button, saying what the window is.
+pub(crate) fn window_badge(icon: &str, title: &str, text: &str) -> gtk::MenuButton {
+    let label = gtk::Label::builder().label(text).wrap(true).max_width_chars(36).xalign(0.0).build();
+    let heading = gtk::Label::builder().label(title).css_classes(["heading"]).xalign(0.0).build();
+    let content = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(6)
+        .margin_top(6)
+        .margin_bottom(6)
+        .margin_start(6)
+        .margin_end(6)
+        .build();
+    content.append(&heading);
+    content.append(&label);
+    gtk::MenuButton::builder()
+        .icon_name(icon)
+        .tooltip_text(title)
+        .valign(gtk::Align::Center)
+        .margin_start(6)
+        .margin_end(2)
+        .css_classes(["window-badge"])
+        .popover(&gtk::Popover::builder().child(&content).build())
+        .build()
+}
+
+/// The main menu's zoom row: Zoom, −, the percentage (resets), +.
+fn zoom_row() -> (gtk::Box, gtk::Button) {
+    let row = gtk::Box::builder().spacing(6).margin_start(12).margin_end(6).build();
+    row.append(&gtk::Label::builder().label("Zoom").hexpand(true).xalign(0.0).build());
+    let buttons = gtk::Box::builder().css_classes(["linked"]).build();
+    let out = gtk::Button::builder()
+        .icon_name("list-remove-symbolic")
+        .tooltip_text("Zoom Out")
+        .action_name("win.zoom-out")
+        .css_classes(["flat"])
+        .build();
+    let label = gtk::Button::builder()
+        .label("100%")
+        .tooltip_text("Reset Zoom")
+        .action_name("win.zoom-reset")
+        .width_request(64)
+        .css_classes(["flat", "numeric"])
+        .build();
+    let r#in = gtk::Button::builder()
+        .icon_name("list-add-symbolic")
+        .tooltip_text("Zoom In")
+        .action_name("win.zoom-in")
+        .css_classes(["flat"])
+        .build();
+    buttons.append(&out);
+    buttons.append(&label);
+    buttons.append(&r#in);
+    row.append(&buttons);
+    (row, label)
+}
+
 pub fn style_private_windows() {
     ui::style(
         "window.private toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #613583, 0.45); }
          window.tor toolbarview > .top-bar { background-color: mix(@headerbar_bg_color, #3d3846, 0.25); background-image: linear-gradient(90deg, alpha(#7d4698, 0.55), alpha(#613583, 0.35)); }
-         .private-icon { padding: 0 8px 0 10px; }
+         .window-badge > button { min-width: 34px; min-height: 34px; padding: 0; }
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
          tabbar tab { min-width: 200px; }",
@@ -510,6 +579,23 @@ impl Inner {
                 }
             }),
         );
+        ui::action(
+            app,
+            w,
+            "win",
+            "zoom-in",
+            &["<Control>plus", "<Control>equal", "<Control>KP_Add"],
+            with(|s| s.zoom(Some(true))),
+        );
+        ui::action(
+            app,
+            w,
+            "win",
+            "zoom-out",
+            &["<Control>minus", "<Control>KP_Subtract"],
+            with(|s| s.zoom(Some(false))),
+        );
+        ui::action(app, w, "win", "zoom-reset", &["<Control>0", "<Control>KP_0"], with(|s| s.zoom(None)));
         ui::action(
             app,
             w,
@@ -1519,6 +1605,23 @@ impl Inner {
         bookmarks::star_popover(&self.entry, rect, &url, &view.title());
     }
 
+    /// Zooms the page a step in (`Some(true)`), out, or back to 100%.
+    fn zoom(&self, step: Option<bool>) {
+        let Some(view) = self.current() else { return };
+        match step {
+            Some(up) => {
+                view.zoom_step(up);
+            }
+            None => view.set_zoom_percent(100),
+        }
+        self.sync_zoom();
+    }
+
+    fn sync_zoom(&self) {
+        let percent = self.current().map_or(100, |v| v.zoom_percent());
+        self.zoom_label.set_label(&format!("{percent}%"));
+    }
+
     fn sync_star(&self) {
         let marked = self.current().is_some_and(|v| bookmarks::store().contains(&v.uri()));
         self.entry.set_secondary_icon_name(Some(if marked { "starred-symbolic" } else { "non-starred-symbolic" }));
@@ -2365,6 +2468,7 @@ impl Inner {
             self.entry.set_text(if uri == "about:blank" { "" } else { &uri });
         }
         self.sync_star();
+        self.sync_zoom();
         self.sync_padlock(&view);
         let (icon, tip) = crate::shields::icon(&view.uri());
         self.shield.set_icon_name(icon);

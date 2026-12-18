@@ -9,7 +9,9 @@ Status: early. It browses with tabs, the address bar, back/forward/reload and
 content blocking, with its settings in SplashOS Settings. Downloads and
 saving pages (`Ctrl+S`, videos included) go through SplashOS Downloads. It
 has bookmarks with site icons and folders (`Ctrl+D`, a bookmarks bar with
-`Ctrl+Shift+B`; right-click the bar for a new folder), a new tab page with
+`Ctrl+Shift+B`; right-click the bar for its menu), page zoom (`Ctrl++`,
+`Ctrl+-`, `Ctrl+0`, or the top of the main menu; kept per site, as in
+Chrome), a new tab page with
 the eight most visited sites (right-click a tile to remove it), tab icons, a speaker on
 tabs playing sound (click it to mute), video fullscreen, the mouse's
 back/forward buttons, middle click for a background tab, private
@@ -363,7 +365,7 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7`, arguments in its notes). The
+  build with them (release `cef-158.0.7.1`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - Not handled yet: IME, drag and drop, DevTools,

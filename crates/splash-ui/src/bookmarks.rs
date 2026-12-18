@@ -472,17 +472,48 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
             refresh_icons(row.upcast_ref());
         }
     });
-    // right click on the bar itself: a new folder
+    // right click on the bar itself: its menu
     let click = gtk::GestureClick::builder().button(3).build();
-    click.connect_pressed(|g, _, _, _| {
+    click.connect_pressed(|g, _, x, y| {
+        g.set_state(gtk::EventSequenceState::Claimed);
         if let Some(w) = g.widget() {
-            name_dialog(&w, "New Folder", "", |name| {
-                store().add_folder(&name);
-            });
+            bar_menu(&w, x, y);
         }
     });
     scroller.add_controller(click);
     scroller.upcast()
+}
+
+/// The bookmarks bar's own menu (right click on free space).
+fn bar_menu(bar: &gtk::Widget, x: f64, y: f64) {
+    let model = gio::Menu::new();
+    let add = gio::Menu::new();
+    add.append(Some("Bookmark This Page"), Some("win.bookmark-page"));
+    add.append(Some("New Folder…"), Some("bar.new-folder"));
+    model.append_section(None, &add);
+    let show = gio::Menu::new();
+    show.append(Some("Show Bookmarks Bar"), Some("win.bookmarks-bar"));
+    model.append_section(None, &show);
+    let actions = gio::SimpleActionGroup::new();
+    let folder = gio::SimpleAction::new("new-folder", None);
+    let b = bar.clone();
+    folder.connect_activate(move |_, _| {
+        name_dialog(&b, "New Folder", "", |name| {
+            store().add_folder(&name);
+        });
+    });
+    actions.add_action(&folder);
+    let popover = gtk::PopoverMenu::from_model(Some(&model));
+    popover.insert_action_group("bar", Some(&actions));
+    popover.set_parent(bar);
+    popover.set_has_arrow(false);
+    popover.set_halign(gtk::Align::Start);
+    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
 }
 
 /// Sets the site icon of every bookmark button in `widget` (folders'
@@ -516,12 +547,28 @@ fn icon_label(icon: &gtk::Image, text: &str) -> gtk::Box {
 
 /// A folder on the bar: its bookmarks in a popover.
 fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
-    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-    let popover = gtk::Popover::builder().child(&list).has_arrow(false).css_classes(["menu"]).build();
+    let list = gtk::Box::builder().orientation(gtk::Orientation::Vertical).width_request(240).build();
+    let scroller = gtk::ScrolledWindow::builder()
+        .child(&list)
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .max_content_height(480)
+        .build();
+    let popover = gtk::Popover::builder()
+        .child(&scroller)
+        .has_arrow(false)
+        .halign(gtk::Align::Start)
+        .css_classes(["menu"])
+        .build();
     let items = store().items_in(name);
     if items.is_empty() {
         list.append(
-            &gtk::Label::builder().label("Empty").css_classes(["dim-label"]).margin_top(6).margin_bottom(6).build(),
+            &gtk::Label::builder()
+                .label("This folder is empty")
+                .css_classes(["dim-label"])
+                .margin_top(12)
+                .margin_bottom(12)
+                .build(),
         );
     }
     for b in items {
@@ -670,6 +717,19 @@ fn bookmark_menu(button: &gtk::Widget, x: f64, y: f64, url: &str, open: Open, pr
     popover.popup();
 }
 
+/// A bookmark's or folder's name in the main menu: short, as GTK sizes the
+/// whole menu to its widest page; `_` is no mnemonic.
+fn menu_label(text: &str) -> String {
+    const MAX: usize = 32;
+    let text = text.trim();
+    let short = if text.chars().count() > MAX {
+        format!("{}…", text.chars().take(MAX - 1).collect::<String>().trim_end())
+    } else {
+        text.to_string()
+    };
+    short.replace('_', "__")
+}
+
 /// Bookmarks listed in the main menu (win.open-bookmark with the address).
 pub fn fill_menu(menu: &gio::Menu) {
     menu.remove_all();
@@ -679,8 +739,14 @@ pub fn fill_menu(menu: &gio::Menu) {
     menu.append_section(None, &actions);
     let entries = |folder: &str| {
         let list = gio::Menu::new();
-        for b in store().items_in(folder) {
-            let item = gio::MenuItem::new(Some(&b.title.replace('_', "__")), None);
+        let items = store().items_in(folder);
+        if items.is_empty() && !folder.is_empty() {
+            // no action: shown dimmed
+            list.append(Some("Empty"), Some("win.empty-folder"));
+        }
+        for b in items {
+            let title = if b.title.trim().is_empty() { &b.url } else { &b.title };
+            let item = gio::MenuItem::new(Some(&menu_label(title)), None);
             item.set_action_and_target_value(Some("win.open-bookmark"), Some(&b.url.to_variant()));
             list.append_item(&item);
         }
@@ -688,7 +754,7 @@ pub fn fill_menu(menu: &gio::Menu) {
     };
     let folders = gio::Menu::new();
     for f in store().folders() {
-        folders.append_submenu(Some(&f.replace('_', "__")), &entries(&f));
+        folders.append_submenu(Some(&menu_label(&f)), &entries(&f));
     }
     menu.append_section(None, &folders);
     menu.append_section(None, &entries(""));
@@ -697,6 +763,14 @@ pub fn fill_menu(menu: &gio::Menu) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_labels() {
+        assert_eq!(menu_label("a_b"), "a__b");
+        let long = "x".repeat(60);
+        assert_eq!(menu_label(&long).chars().count(), 32);
+        assert!(menu_label(&long).ends_with('…'));
+    }
 
     fn temp(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("splash-bookmarks-{name}-{}", std::process::id()));

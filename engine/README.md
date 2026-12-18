@@ -29,13 +29,14 @@ The strict sets go first so the fuzzy one adapts to them (spikes/farbling).
 (the version in `versions.toml`), minimal distribution, with proprietary
 codecs (H.264, AAC) and the patches in `patches/splash/`, but not yet the
 ungoogled/Brave stack below. The archive is published as the SplashBrowser
-release `cef-<version>`. The release 158.0.7 archive was built with the same
+release `cef-<version>` (a fourth number when only our patches changed:
+`cef-158.0.7.1`). The release 158.0.7 archive was built with the same
 arguments and patches in a working tree (download, hooks and the patches run
 by hand there), not by one run of the script.
 
 | patch | why |
 |---|---|
-| `extensions-{chromium,cef}.patch` | Windowless (Alloy) pages, which are in no tab strip, as Chrome tabs and windows to extensions. `cef/libcef/browser/alloy/splash_extension_host.{h,cc}` keeps the windows SplashBrowser reports. CEF talks to it in JSON through `cef_splash_set_handler`/`cef_splash_post`/`cef_splash_query` (SplashBrowser finds them with dlsym: `splash-engine/src/extension_tabs.rs`, `splash-ui/src/extension_host.rs`). It powers `chrome.windows` and tab events, `tabs.query`, index and window ids, `tabs.create`/`remove`/`update`, `captureVisibleTab`, `detectLanguage`, `openOptionsPage`, `action.openPopup`, live button state (`action_state`), `contextMenus` items (`context_menu`), `commands` shortcuts, `permissions.request` prompts and `sidePanel` |
+| `extensions-{chromium,cef}.patch` | Windowless (Alloy) pages, which are in no tab strip, as Chrome tabs and windows to extensions. `cef/libcef/browser/alloy/splash_extension_host.{h,cc}` keeps the windows SplashBrowser reports. CEF talks to it in JSON through `cef_splash_set_handler`/`cef_splash_post`/`cef_splash_query` (SplashBrowser finds them with dlsym: `splash-engine/src/extension_tabs.rs`, `splash-ui/src/extension_host.rs`). It powers `chrome.windows` and tab events, `tabs.query`, index and window ids, `tabs.create`/`remove`/`update`, `captureVisibleTab`, `detectLanguage`, `openOptionsPage`, `action.openPopup`, live button state (`action_state`), `contextMenus` items (`context_menu`), `commands` shortcuts, `permissions.request` prompts and `sidePanel`. An extension's popup is no tab to extensions (`cef_splash_hide_from_extensions`): not in `tabs.query`, no tab events, and its messages carry no `sender.tab`, as from Chrome's popups (Passbolt's popup only connects without one) |
 | `tor-socks-chromium.patch` | Tor windows: a SOCKS5 connection to one loopback port (feature `SplashSocksSiteCredentials:port/N`, set by `splash-engine/src/tor.rs`) offers username/password login (RFC 1929), with the request's top-frame site as the username. Tor's `IsolateSOCKSAuth` then gives each site its own circuit, as in Brave and Tor Browser. Other SOCKS proxies see the usual greeting |
 
 ## Tools

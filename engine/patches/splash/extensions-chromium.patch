@@ -1041,3 +1041,27 @@
    install_ui_ =
        ExtensionsBrowserClient::Get()->CreateInstallPromptForNativeWindow(
            native_window, *browser_context(),
+--- a/chrome/browser/extensions/api/messaging/chrome_messaging_delegate.cc
++++ b/chrome/browser/extensions/api/messaging/chrome_messaging_delegate.cc
+@@ -26,6 +26,8 @@
+ #include "ui/gfx/native_ui_types.h"
+ #include "url/gurl.h"
+ 
++#include "cef/libcef/browser/alloy/splash_extension_host.h"
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "chrome/browser/extensions/api/messaging/android/native_message_android_port.h"
+ #endif
+@@ -82,8 +84,10 @@
+ 
+ std::optional<base::DictValue> ChromeMessagingDelegate::MaybeGetTabInfo(
+     content::WebContents* web_contents) {
+-  // Add info about the opener's tab (if it was a tab).
+-  if (web_contents && ExtensionTabUtil::GetTabId(web_contents) >= 0) {
++  // Add info about the opener's tab (if it was a tab). SplashBrowser: an
++  // extension's popup is no tab (as in Chrome), though CEF gives it a tab id.
++  if (web_contents && !splash::IsHiddenFromExtensions(web_contents) &&
++      ExtensionTabUtil::GetTabId(web_contents) >= 0) {
+     // Only the tab id is useful to platform apps for internal use. The
+     // unnecessary bits will be stripped out in
+     // MessagingBindings::DispatchOnConnect().

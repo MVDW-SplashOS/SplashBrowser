@@ -35,19 +35,18 @@ fn follow(widget: &impl IsA<gtk::Widget>, f: impl Fn(&TorStatus) + 'static) {
 }
 
 /// The Tor window's mark in the tab strip (as the private icon).
-pub fn strip_icon() -> gtk::Image {
-    let icon = gtk::Image::builder().pixel_size(16).css_classes(["private-icon"]).build();
-    let i = icon.downgrade();
-    follow(&icon, move |status| {
-        if let Some(icon) = i.upgrade() {
-            icon.set_icon_name(Some(icon_for(status)));
-            icon.set_tooltip_text(Some(&format!(
-                "Tor window: pages go through the Tor network and leave nothing behind\n{}",
-                describe(status)
-            )));
+/// The badge at the start of a Tor window's tab strip: Tor's state, and
+/// what a Tor window is.
+pub fn strip_badge() -> gtk::MenuButton {
+    let badge = crate::window::window_badge(icon_for(&tor_status()), "Tor Window", ABOUT);
+    let b = badge.downgrade();
+    follow(&badge, move |status| {
+        if let Some(badge) = b.upgrade() {
+            badge.set_icon_name(icon_for(status));
+            badge.set_tooltip_text(Some(&format!("Tor Window: {}", describe(status))));
         }
     });
-    icon
+    badge
 }
 
 const ABOUT: &str = "Pages in Tor windows go through the Tor network. Sites see the address of a \

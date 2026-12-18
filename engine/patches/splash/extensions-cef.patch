@@ -370,7 +370,7 @@
  }  // namespace cef
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.h
-@@ -0,0 +1,76 @@
+@@ -0,0 +1,79 @@
 +// SplashBrowser: its windows and tabs for extensions.
 +//
 +// CEF's Alloy-style (windowless) browsers are in no Chrome window or tab
@@ -431,6 +431,9 @@
 +// The window holding the tab extensions know as `tab_id`.
 +const Window* WindowOfTabId(int tab_id, int* browser_id);
 +int BrowserIdOf(const content::WebContents* contents);
++// A page that is no tab to extensions (an extension's popup): messages from
++// it carry no sender.tab, as from Chrome's popups.
++bool IsHiddenFromExtensions(content::WebContents* contents);
 +
 +// The windows.Window object, scrubbed for `extension`.
 +base::DictValue WindowValue(const Window& window,
@@ -449,7 +452,7 @@
 +#endif  // CEF_LIBCEF_BROWSER_ALLOY_SPLASH_EXTENSION_HOST_H_
 --- /dev/null
 +++ b/libcef/browser/alloy/splash_extension_host.cc
-@@ -0,0 +1,783 @@
+@@ -0,0 +1,792 @@
 +// SplashBrowser: its windows and tabs for extensions (see the header).
 +
 +#include "cef/libcef/browser/alloy/splash_extension_host.h"
@@ -469,6 +472,7 @@
 +#include "base/strings/stringprintf.h"
 +#include "base/strings/utf_string_conversions.h"
 +#include "cef/include/internal/cef_export.h"
++#include "cef/libcef/browser/alloy/alloy_tab_interface.h"
 +#include "cef/libcef/browser/browser_host_base.h"
 +#include "cef/libcef/browser/thread_util.h"
 +#include "chrome/browser/extensions/api/tabs/tabs_event_router.h"
@@ -1094,6 +1098,14 @@
 +  auto browser = CefBrowserHostBase::GetBrowserForContents(
 +      const_cast<content::WebContents*>(contents));
 +  return browser ? browser->GetIdentifier() : 0;
++}
++
++bool IsHiddenFromExtensions(content::WebContents* contents) {
++  if (!contents) {
++    return false;
++  }
++  auto* tab = AlloyTabInterface::FromWebContents(contents);
++  return tab && tab->hidden_from_extensions();
 +}
 +
 +base::DictValue WindowValue(const Window& window,

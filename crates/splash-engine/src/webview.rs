@@ -260,6 +260,18 @@ pub(crate) fn certificate_allowed(session: u8, uri: &str, code: i32) -> bool {
 }
 
 /// Whether `code` is a certificate error (net_error_list.h: -200 to -299).
+/// Chrome's zoom steps, in percent.
+pub const ZOOM_STEPS: [u32; 17] = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
+
+/// Chromium's zoom level is a power of 1.2.
+fn level_to_percent(level: f64) -> u32 {
+    (1.2f64.powf(level) * 100.0).round() as u32
+}
+
+fn percent_to_level(percent: u32) -> f64 {
+    if percent == 100 { 0.0 } else { (percent as f64 / 100.0).ln() / 1.2f64.ln() }
+}
+
 pub fn is_certificate_error(code: i32) -> bool {
     (-299..=-200).contains(&code)
 }
@@ -450,6 +462,30 @@ impl WebView {
         if let Some(b) = self.imp().browser.borrow().as_ref() {
             b.reload();
         }
+    }
+
+    /// The page's zoom in percent. Chrome keeps zoom per site: the
+    /// site's other pages and tabs follow, and it holds for next time.
+    pub fn zoom_percent(&self) -> u32 {
+        self.host().map(|h| level_to_percent(h.zoom_level())).unwrap_or(100)
+    }
+
+    pub fn set_zoom_percent(&self, percent: u32) {
+        if let Some(h) = self.host() {
+            h.set_zoom_level(percent_to_level(percent));
+        }
+    }
+
+    /// One of Chrome's zoom steps up (`up`) or down; returns the new zoom.
+    pub fn zoom_step(&self, up: bool) -> u32 {
+        let now = self.zoom_percent();
+        let next = if up {
+            ZOOM_STEPS.iter().copied().find(|&p| p > now).unwrap_or(now)
+        } else {
+            ZOOM_STEPS.iter().rev().copied().find(|&p| p < now).unwrap_or(now)
+        };
+        self.set_zoom_percent(next);
+        next
     }
 
     pub fn stop_loading(&self) {
@@ -1268,5 +1304,16 @@ mod tests {
         assert!(!software_gl("AMD Radeon Graphics (radeonsi, renoir, LLVM 19.1.7, DRM 3.61, 6.12.0)"));
         assert!(!software_gl("Mesa Intel(R) UHD Graphics 620 (KBL GT2)"));
         assert!(!software_gl("virgl (AMD Radeon Graphics)"));
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    #[test]
+    fn levels() {
+        for p in super::ZOOM_STEPS {
+            assert_eq!(super::level_to_percent(super::percent_to_level(p)), p);
+        }
+        assert_eq!(super::level_to_percent(1.0), 120);
     }
 }
