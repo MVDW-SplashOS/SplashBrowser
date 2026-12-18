@@ -172,6 +172,8 @@ mod imp {
         /// for the runtime or for Tor).
         pub(super) requested: Cell<bool>,
         pub(super) pending_uri: RefCell<Option<String>>,
+        /// A small picture of the page as it was last shown (tab previews).
+        pub(super) thumbnail: RefCell<Option<gdk::Texture>>,
         pub(super) close_requested: Cell<bool>,
         /// No tab to extensions (an extension's popup).
         pub(super) hidden_from_extensions: Cell<bool>,
@@ -303,7 +305,26 @@ mod imp {
         }
     }
 
-    impl WidgetImpl for WebView {}
+    impl WidgetImpl for WebView {
+        // A page not on screen is hidden to Chromium, as in Chrome: it stops
+        // drawing, and media in a page never shown (a tab opened in the
+        // background) waits until it is shown.
+        fn map(&self) {
+            self.parent_map();
+            if let Some(host) = self.obj().host() {
+                host.was_hidden(false as _);
+            }
+        }
+
+        fn unmap(&self) {
+            let view = self.obj();
+            view.keep_thumbnail();
+            if let Some(host) = view.host() {
+                host.was_hidden(true as _);
+            }
+            self.parent_unmap();
+        }
+    }
 }
 
 glib::wrapper! {
@@ -342,6 +363,9 @@ pub(crate) fn certificate_allowed(session: u8, uri: &str, code: i32) -> bool {
 }
 
 /// Whether `code` is a certificate error (net_error_list.h: -200 to -299).
+/// Width of [`WebView::thumbnail`], in pixels.
+pub const THUMBNAIL_WIDTH: f32 = 480.0;
+
 /// Chrome's zoom steps, in percent.
 pub const ZOOM_STEPS: [u32; 17] = [25, 33, 50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200, 250, 300, 400, 500];
 
@@ -948,6 +972,9 @@ impl WebView {
             f(self);
         }
         let Some(host) = self.host() else { return };
+        if !self.is_mapped() {
+            host.was_hidden(true as _);
+        }
         if imp.close_requested.get() {
             host.close_browser(1);
             return;
@@ -1091,6 +1118,32 @@ impl WebView {
         let popup = imp.popup.get().unwrap();
         imp.popup_layer.get().unwrap().move_(popup, x as f64, y as f64);
         popup.set_size_request(w, h);
+    }
+
+    /// A small picture of the page: as it is now when it is on screen, else
+    /// as it was when it was last shown. None for a page never shown.
+    pub fn thumbnail(&self) -> Option<gdk::Texture> {
+        if self.is_mapped() {
+            self.keep_thumbnail();
+        }
+        self.imp().thumbnail.borrow().clone()
+    }
+
+    /// Scales the shown frame down to [`THUMBNAIL_WIDTH`] on the GPU.
+    fn keep_thumbnail(&self) {
+        let imp = self.imp();
+        let Some(texture) = imp.picture.get().and_then(|p| p.paintable()).and_downcast::<gdk::Texture>() else {
+            return;
+        };
+        let Some(renderer) = self.native().and_then(|n| n.renderer()) else { return };
+        let (w, h) = (texture.width() as f32, texture.height() as f32);
+        if w < 1.0 || h < 1.0 {
+            return;
+        }
+        let tw = THUMBNAIL_WIDTH.min(w);
+        let bounds = gtk::graphene::Rect::new(0.0, 0.0, tw, (h * tw / w).round().max(1.0));
+        let node = gtk::gsk::TextureScaleNode::new(&texture, &bounds, gtk::gsk::ScalingFilter::Trilinear);
+        *imp.thumbnail.borrow_mut() = Some(renderer.render_texture(node, Some(&bounds)));
     }
 
     fn show_texture(&self, popup: bool, texture: &gdk::Texture) {

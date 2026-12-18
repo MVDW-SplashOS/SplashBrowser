@@ -530,14 +530,176 @@ pub fn style_private_windows() {
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
          tabbar tab { min-width: 200px; }
+         popover.tab-hover-card > contents { padding: 0; }
+         .tab-hover-picture { border-top: 1px solid alpha(currentColor, 0.1); }
          .bookmarks-bar button, button.bookmark { font-weight: normal; }",
     );
     tab_groups::style();
 }
 
+/// The tab (AdwTab is private, but has a "page") at `x`, `y` in the bar.
+fn tab_at(bar: &adw::TabBar, x: f64, y: f64) -> Option<(gtk::Widget, adw::TabPage)> {
+    let mut widget = bar.pick(x, y, gtk::PickFlags::DEFAULT);
+    while let Some(w) = widget {
+        if w.type_().name() == "AdwTab" {
+            let page = w.property::<Option<adw::TabPage>>("page")?;
+            return Some((w, page));
+        }
+        if w == *bar.upcast_ref::<gtk::Widget>() {
+            return None;
+        }
+        widget = w.parent();
+    }
+    None
+}
+
+/// The card [`Inner::connect_hover_cards`] shows.
+#[derive(Clone)]
+struct HoverCard(Rc<HoverCardInner>);
+
+struct HoverCardInner {
+    popover: gtk::Popover,
+    title: gtk::Label,
+    site: gtk::Label,
+    picture: gtk::Picture,
+    page: RefCell<Option<adw::TabPage>>,
+    timer: RefCell<Option<glib::SourceId>>,
+}
+
+impl HoverCard {
+    /// Before it shows; Chrome's hover cards wait about as long.
+    const DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+    const WIDTH: i32 = 280;
+
+    fn new(bar: &adw::TabBar) -> Self {
+        let title = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::End)
+            .lines(2)
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(1)
+            .css_classes(["heading"])
+            .build();
+        let site = gtk::Label::builder()
+            .xalign(0.0)
+            .ellipsize(gtk::pango::EllipsizeMode::Middle)
+            .max_width_chars(1)
+            .css_classes(["dim-label", "caption"])
+            .build();
+        let picture = gtk::Picture::builder()
+            .content_fit(gtk::ContentFit::Cover)
+            .height_request(Self::WIDTH * 9 / 16)
+            .can_shrink(true)
+            .css_classes(["tab-hover-picture"])
+            .overflow(gtk::Overflow::Hidden)
+            .build();
+        let text = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .margin_start(10)
+            .margin_end(10)
+            .margin_top(8)
+            .margin_bottom(8)
+            .build();
+        text.append(&title);
+        text.append(&site);
+        let content = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+        content.append(&text);
+        content.append(&picture);
+        // the picture's own size is the thumbnail's: the card stays narrow
+        let content = adw::Clamp::builder()
+            .maximum_size(Self::WIDTH)
+            .tightening_threshold(Self::WIDTH)
+            .width_request(Self::WIDTH)
+            .child(&content)
+            .build();
+        let popover = gtk::Popover::builder()
+            .child(&content)
+            .autohide(false)
+            .has_arrow(false)
+            .can_focus(false)
+            .can_target(false)
+            .position(gtk::PositionType::Bottom)
+            .css_classes(["tab-hover-card"])
+            .build();
+        popover.set_parent(bar);
+        Self(Rc::new(HoverCardInner {
+            popover,
+            title,
+            site,
+            picture,
+            page: RefCell::default(),
+            timer: RefCell::default(),
+        }))
+    }
+
+    fn hover(&self, bar: &adw::TabBar, tab: &gtk::Widget, page: &adw::TabPage, view: Option<&WebView>) {
+        let inner = &self.0;
+        if inner.page.borrow().as_ref() == Some(page) {
+            return;
+        }
+        inner.page.replace(Some(page.clone()));
+        let Some(bounds) = tab.compute_bounds(bar) else { return };
+        let rect = gtk::gdk::Rectangle::new(
+            bounds.x() as i32,
+            bounds.y() as i32,
+            bounds.width() as i32,
+            bounds.height() as i32,
+        );
+        inner.title.set_label(&page.title());
+        let uri = view.map(|v| v.uri().to_string()).unwrap_or_default();
+        inner.site.set_label(&site_of(&uri));
+        inner.site.set_visible(!uri.is_empty());
+        // a tab in front shows the page itself: no picture
+        let shown = page.is_selected();
+        let thumbnail = if shown { None } else { view.and_then(WebView::thumbnail) };
+        inner.picture.set_paintable(thumbnail.as_ref());
+        inner.picture.set_visible(thumbnail.is_some());
+        inner.popover.set_pointing_to(Some(&rect));
+        if inner.popover.is_visible() {
+            return;
+        }
+        if let Some(t) = inner.timer.take() {
+            t.remove();
+        }
+        let weak = Rc::downgrade(inner);
+        let id = glib::timeout_add_local_once(Self::DELAY, move || {
+            if let Some(inner) = weak.upgrade() {
+                inner.timer.take();
+                if inner.page.borrow().is_some() {
+                    inner.popover.popup();
+                }
+            }
+        });
+        inner.timer.replace(Some(id));
+    }
+
+    fn hide(&self) {
+        let inner = &self.0;
+        if let Some(t) = inner.timer.take() {
+            t.remove();
+        }
+        inner.page.replace(None);
+        inner.popover.popdown();
+    }
+}
+
+/// What a hover card shows of an address: the host, or the address itself
+/// for one without (about:, file:).
+fn site_of(uri: &str) -> String {
+    glib::Uri::parse(uri, glib::UriFlags::NONE)
+        .ok()
+        .and_then(|u| u.host())
+        .map(|h| h.trim_start_matches("www.").to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| uri.to_string())
+}
+
 impl Inner {
     fn connect(self: &Rc<Self>, app: &adw::Application) {
         self.connect_tab_drag();
+        self.connect_hover_cards();
         self.connect_address_drop();
         let w = &self.window;
         let this = Rc::downgrade(self);
@@ -1215,6 +1377,35 @@ impl Inner {
             true
         });
         strip.add_controller(target);
+    }
+
+    /// Hovering a tab shows a card: its title, its site and a picture of
+    /// the page as it was last shown (none for a tab never shown). It comes
+    /// after a moment, at once while moving from tab to tab.
+    fn connect_hover_cards(self: &Rc<Self>) {
+        let card = HoverCard::new(&self.tab_bar);
+        let motion = gtk::EventControllerMotion::new();
+        let this = Rc::downgrade(self);
+        let c = card.clone();
+        motion.connect_motion(move |_, x, y| {
+            let Some(this) = this.upgrade() else { return };
+            match tab_at(&this.tab_bar, x, y) {
+                Some((tab, page)) => {
+                    // the card says what AdwTab's tooltip would
+                    tab.set_has_tooltip(false);
+                    let view = this.tab_for_page(&page);
+                    c.hover(&this.tab_bar, &tab, &page, view.as_ref());
+                }
+                None => c.hide(),
+            }
+        });
+        let c = card.clone();
+        motion.connect_leave(move |_| c.hide());
+        self.tab_bar.add_controller(motion);
+        let press = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let c = card;
+        press.connect_pressed(move |_, _, _, _| c.hide());
+        self.tab_bar.add_controller(press);
     }
 
     fn connect_tab_drag(self: &Rc<Self>) {
