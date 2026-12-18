@@ -537,6 +537,26 @@ pub fn style_private_windows() {
     tab_groups::style();
 }
 
+/// The bar's tabs (AdwTab is private, but has a "page").
+fn tabs_in(bar: &adw::TabBar) -> Vec<(gtk::Widget, adw::TabPage)> {
+    let mut tabs = Vec::new();
+    let mut stack = vec![bar.clone().upcast::<gtk::Widget>()];
+    while let Some(w) = stack.pop() {
+        if w.type_().name() == "AdwTab" {
+            if let Some(page) = w.property::<Option<adw::TabPage>>("page") {
+                tabs.push((w, page));
+            }
+            continue;
+        }
+        let mut child = w.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            stack.push(c);
+        }
+    }
+    tabs
+}
+
 /// The tab (AdwTab is private, but has a "page") at `x`, `y` in the bar.
 fn tab_at(bar: &adw::TabBar, x: f64, y: f64) -> Option<(gtk::Widget, adw::TabPage)> {
     let mut widget = bar.pick(x, y, gtk::PickFlags::DEFAULT);
@@ -700,6 +720,7 @@ impl Inner {
     fn connect(self: &Rc<Self>, app: &adw::Application) {
         self.connect_tab_drag();
         self.connect_hover_cards();
+        self.connect_edge_clicks();
         self.connect_address_drop();
         let w = &self.window;
         let this = Rc::downgrade(self);
@@ -1412,6 +1433,44 @@ impl Inner {
         let c = card;
         press.connect_pressed(move |_, _, _, _| c.hide());
         self.tab_bar.add_controller(press);
+    }
+
+    /// A click in the free space above a tab (or the new-tab button)
+    /// counts as one on it: with the window maximized or fullscreen, a
+    /// flick to the screen's top edge lands there. The tabs look as before.
+    fn connect_edge_clicks(self: &Rc<Self>) {
+        let gesture = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let this = Rc::downgrade(self);
+        gesture.connect_pressed(move |g, n, x, y| {
+            let Some(this) = this.upgrade() else { return };
+            if n != 1 {
+                return;
+            }
+            let window = this.window.upcast_ref::<gtk::Widget>();
+            // a tab or a button under the pointer takes the click itself
+            let mut picked = window.pick(x, y, gtk::PickFlags::DEFAULT);
+            while let Some(w) = picked {
+                if w.type_().name() == "AdwTab" || w.is::<gtk::Button>() {
+                    return;
+                }
+                picked = w.parent();
+            }
+            let above = |w: &gtk::Widget| {
+                w.is_mapped()
+                    && w.compute_bounds(window).is_some_and(|b| {
+                        let (bx, by) = (b.x() as f64, b.y() as f64);
+                        x >= bx && x < bx + b.width() as f64 && y < by
+                    })
+            };
+            if let Some((_, page)) = tabs_in(&this.tab_bar).into_iter().find(|(t, _)| above(t)) {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                this.tab_view.set_selected_page(&page);
+            } else if above(this.new_tab_button.upcast_ref()) {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                this.new_tab_button.emit_clicked();
+            }
+        });
+        self.window.add_controller(gesture);
     }
 
     fn connect_tab_drag(self: &Rc<Self>) {
