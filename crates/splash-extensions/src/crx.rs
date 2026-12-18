@@ -161,8 +161,12 @@ impl Crx {
         let proof =
             proofs.iter().find(|p| id_from_bytes(&p.key) == id).ok_or("no signature from the developer's key")?;
         let key = spki_key(&proof.key).ok_or("unreadable public key")?;
-        let algorithm: &dyn signature::VerificationAlgorithm =
-            if proof.rsa { &signature::RSA_PKCS1_2048_8192_SHA256 } else { &signature::ECDSA_P256_SHA256_ASN1 };
+        // older extensions have 1024-bit RSA keys, which Chromium accepts too
+        let algorithm: &dyn signature::VerificationAlgorithm = if proof.rsa {
+            &signature::RSA_PKCS1_1024_8192_SHA256_FOR_LEGACY_USE_ONLY
+        } else {
+            &signature::ECDSA_P256_SHA256_ASN1
+        };
         UnparsedPublicKey::new(algorithm, key)
             .verify(&message, &proof.signature)
             .map_err(|_| "the package's signature does not match: not installed")?;
