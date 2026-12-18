@@ -889,27 +889,33 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     // to the extension, the tab in front stays the current tab
     view.hide_from_extensions();
     view.set_size_request(320, 240);
-    let popover = gtk::Popover::builder().child(&view).build();
+    // the page fills the popup, as in Chrome (no popover padding around it)
+    static STYLED: std::sync::Once = std::sync::Once::new();
+    STYLED.call_once(|| crate::ui::style("popover.extension-popup > contents { padding: 0; }"));
+    let popover = gtk::Popover::builder().child(&view).css_classes(["extension-popup"]).build();
     popover.set_parent(button);
-    // the popup's page decides its size once it has loaded
-    let sized = Rc::new(Cell::new(false));
-    view.connect_notify_local(Some("is-loading"), move |view, _| {
-        if view.is_loading() || sized.replace(true) {
-            return;
+    // the page decides the popup's size, which follows it while open: pages
+    // such as Passbolt's draw themselves after loading, and grow
+    let weak = view.downgrade();
+    glib::timeout_add_local(Duration::from_millis(200), move || {
+        let Some(view) = weak.upgrade().filter(|v| !v.is_closed()) else { return glib::ControlFlow::Break };
+        if view.is_loading() {
+            return glib::ControlFlow::Continue;
         }
         let weak = view.downgrade();
-        glib::timeout_add_local_once(Duration::from_millis(150), move || {
-            let Some(view) = weak.upgrade() else { return };
-            let weak = view.downgrade();
-            view.evaluate(SIZE_JS, move |size| {
-                let (Some(view), Some(size)) = (weak.upgrade(), size) else { return };
-                if let Some((w, h)) =
-                    size.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)))
-                {
-                    view.set_size_request(w.clamp(40, POPUP_MAX.0), h.clamp(40, POPUP_MAX.1));
-                }
-            });
+        view.evaluate(SIZE_JS, move |size| {
+            let (Some(view), Some(size)) = (weak.upgrade(), size) else { return };
+            let Some((w, h)) =
+                size.split_once('x').and_then(|(w, h)| Some((w.parse::<i32>().ok()?, h.parse::<i32>().ok()?)))
+            else {
+                return;
+            };
+            let want = (w.clamp(40, POPUP_MAX.0), h.clamp(40, POPUP_MAX.1));
+            if view.size_request() != want {
+                view.set_size_request(want.0, want.1);
+            }
         });
+        glib::ControlFlow::Continue
     });
     // window.close() in the popup closes it
     let p = popover.downgrade();
