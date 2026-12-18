@@ -162,16 +162,25 @@ fn install(image: &Path) {
     }
 }
 
-/// Whether mimeapps.list makes Surf's own desktop file the browser for
-/// https links.
+/// Whether mimeapps.list makes Surf the browser for https links through a
+/// desktop file that doesn't serve: Surf's own name (inside the image only),
+/// or an AppImageLauncher entry for Surf that is gone. AppImageLauncher
+/// names each integrated AppImage anew (`appimagekit_<id>-Surf.desktop`),
+/// so after an update the default named a file that no longer existed and
+/// links went to the next browser.
 fn is_default(mimeapps: &Path) -> bool {
+    is_default_with(mimeapps, |id| gio::DesktopAppInfo::new(id).is_some())
+}
+
+fn is_default_with(mimeapps: &Path, exists: impl Fn(&str) -> bool) -> bool {
     let file = glib::KeyFile::new();
     if file.load_from_file(mimeapps, glib::KeyFileFlags::NONE).is_err() {
         return false;
     }
-    let id = format!("{}.desktop", crate::APP_ID);
-    file.string_list("Default Applications", "x-scheme-handler/https")
-        .is_ok_and(|apps| apps.first().is_some_and(|a| a.as_str() == id))
+    let own = format!("{}.desktop", crate::APP_ID);
+    let Ok(apps) = file.string_list("Default Applications", "x-scheme-handler/https") else { return false };
+    let Some(id) = apps.first().map(|a| a.to_string()) else { return false };
+    id == own || (id.starts_with("appimagekit_") && id.ends_with("-Surf.desktop") && !exists(&id))
 }
 
 /// Surf's desktop file, starting `image`.
@@ -268,6 +277,11 @@ mod tests {
         let path = dir.join("mimeapps.list");
         std::fs::write(&path, "[Default Applications]\nx-scheme-handler/https=com.splashos.Surf.desktop;\n").unwrap();
         assert!(is_default(&path));
+        // an AppImageLauncher entry for Surf: when it is gone (an update)
+        std::fs::write(&path, "[Default Applications]\nx-scheme-handler/https=appimagekit_a395-Surf.desktop\n")
+            .unwrap();
+        assert!(is_default_with(&path, |_| false));
+        assert!(!is_default_with(&path, |_| true));
         std::fs::write(&path, "[Default Applications]\nx-scheme-handler/https=org.gnome.Epiphany.desktop;\n").unwrap();
         assert!(!is_default(&path));
         std::fs::remove_dir_all(&dir).unwrap();
