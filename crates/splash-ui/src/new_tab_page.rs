@@ -274,14 +274,7 @@ fn remove_menu(widget: &gtk::Widget, x: f64, y: f64, host: &str) {
     model.append(Some("Remove"), Some("tile.remove"));
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("tile", Some(&actions));
-    popover.set_parent(widget);
-    popover.set_has_arrow(false);
-    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
-    popover.popup();
+    crate::ui::popup_at(&popover, widget.upcast_ref(), x, y);
 }
 
 #[cfg(test)]

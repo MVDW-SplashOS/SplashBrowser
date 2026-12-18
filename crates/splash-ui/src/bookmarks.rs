@@ -14,7 +14,7 @@ use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde_json::{Value, json};
 
-use crate::favicons;
+use crate::{favicons, ui};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Bookmark {
@@ -481,7 +481,46 @@ pub fn bar(open: Open, private: bool) -> gtk::Widget {
         }
     });
     scroller.add_controller(click);
+    // a bookmark dropped on the bar's free space leaves its folder
+    scroller.add_controller(drop_target(String::new()));
     scroller.upcast()
+}
+
+/// Bookmarks are dragged as their address (a string): onto a folder on the
+/// bar (into it), the bar's free space (out of its folder), or a window's
+/// tab strip (a new tab, window.rs).
+fn drag_source(button: &gtk::Button, url: &str) {
+    let source = gtk::DragSource::builder().actions(gdk::DragAction::COPY | gdk::DragAction::MOVE).build();
+    let url = url.to_string();
+    source.connect_prepare(move |_, _, _| Some(gdk::ContentProvider::for_value(&url.to_value())));
+    source.connect_drag_begin(|source, _| {
+        if let Some(w) = source.widget() {
+            source.set_icon(Some(&gtk::WidgetPaintable::new(Some(&w))), 0, 0);
+        }
+    });
+    button.add_controller(source);
+}
+
+/// Takes bookmarks dropped here into `folder` ("" for the bar itself); an
+/// address that is no bookmark yet becomes one.
+fn drop_target(folder: String) -> gtk::DropTarget {
+    let target = gtk::DropTarget::new(String::static_type(), gdk::DragAction::COPY | gdk::DragAction::MOVE);
+    target.connect_drop(move |_, value, _, _| {
+        let Ok(url) = value.get::<String>() else { return false };
+        let url = url.trim().to_string();
+        if !(url.contains("://") || url.starts_with("about:")) {
+            return false;
+        }
+        let store = store();
+        match store.find(&url) {
+            Some(b) if b.folder == folder => return false,
+            Some(_) => {}
+            None => store.add("", &url),
+        }
+        store.move_to(&url, &folder);
+        true
+    });
+    target
 }
 
 /// The bookmarks bar's own menu (right click on free space).
@@ -505,15 +544,8 @@ fn bar_menu(bar: &gtk::Widget, x: f64, y: f64) {
     actions.add_action(&folder);
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("bar", Some(&actions));
-    popover.set_parent(bar);
-    popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
-    popover.popup();
+    ui::popup_at(&popover, bar, x, y);
 }
 
 /// Sets the site icon of every bookmark button in `widget` (folders'
@@ -592,6 +624,7 @@ fn folder_button(name: &str, open: Open, private: bool) -> gtk::MenuButton {
         .build();
     let click = gtk::GestureClick::builder().button(3).build();
     let name = name.to_string();
+    button.add_controller(drop_target(name.clone()));
     click.connect_pressed(move |g, _, x, y| {
         g.set_state(gtk::EventSequenceState::Claimed);
         let Some(button) = g.widget() else { return };
@@ -637,14 +670,7 @@ fn folder_menu(button: &gtk::Widget, x: f64, y: f64, name: &str) {
     model.append(Some("Delete"), Some("folder.delete"));
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("folder", Some(&actions));
-    popover.set_parent(button);
-    popover.set_has_arrow(false);
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
-    popover.popup();
+    ui::popup_at(&popover, button, x, y);
 }
 
 fn bar_button(b: &Bookmark, open: Open, private: bool) -> gtk::Button {
@@ -655,6 +681,7 @@ fn bar_button(b: &Bookmark, open: Open, private: bool) -> gtk::Button {
         .build();
     let (o, url) = (open.clone(), b.url.clone());
     button.connect_clicked(move |_| o(&url, Target::Here));
+    drag_source(&button, &b.url);
     // middle click: a new tab; right click: the bookmark's menu
     let click = gtk::GestureClick::builder().button(0).build();
     let url = b.url.clone();
@@ -701,20 +728,17 @@ fn bookmark_menu(button: &gtk::Widget, x: f64, y: f64, url: &str, open: Open, pr
     let s = gio::Menu::new();
     let (b, u) = (button.clone(), url.to_string());
     add(&s, "Edit…", "edit", Box::new(move || edit_dialog(&b, &u)));
+    if store().find(url).is_some_and(|b| !b.folder.is_empty()) {
+        let u = url.to_string();
+        add(&s, "Move to Bookmarks Bar", "to-bar", Box::new(move || store().move_to(&u, "")));
+    }
     let u = url.to_string();
     add(&s, "Delete", "delete", Box::new(move || store().remove(&u)));
     model.append_section(None, &s);
 
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("bm", Some(&actions));
-    popover.set_parent(button);
-    popover.set_has_arrow(false);
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
-    popover.popup();
+    ui::popup_at(&popover, button, x, y);
 }
 
 /// A bookmark's or folder's name in the main menu: short, as GTK sizes the

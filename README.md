@@ -9,7 +9,8 @@ Status: early. It browses with tabs, the address bar, back/forward/reload and
 content blocking, with its settings in SplashOS Settings. Downloads and
 saving pages (`Ctrl+S`, videos included) go through SplashOS Downloads. It
 has bookmarks with site icons and folders (`Ctrl+D`, a bookmarks bar with
-`Ctrl+Shift+B`; right-click the bar for its menu), page zoom (`Ctrl++`,
+`Ctrl+Shift+B`; right-click the bar for its menu; drag a bookmark onto a
+folder to move it in, or onto the tab strip to open it in a new tab), page zoom (`Ctrl++`,
 `Ctrl+-`, `Ctrl+0`, or the top of the main menu; kept per site, as in
 Chrome), a new tab page with
 the eight most visited sites (right-click a tile to remove it), tab icons, a speaker on

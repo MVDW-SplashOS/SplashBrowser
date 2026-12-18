@@ -124,3 +124,24 @@ impl Settings {
         }
     }
 }
+
+/// Shows a right-click menu at (`x`, `y`) in `parent`, until it closes.
+pub(crate) fn popup_at(popover: &gtk::PopoverMenu, parent: &gtk::Widget, x: f64, y: f64) {
+    popover.set_parent(parent);
+    popover.set_has_arrow(false);
+    popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    popover.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    popover.popup();
+    // the parent (no menu button) does not lay the popover out again: once
+    // its rows have their real size, fit it to them (else it came out short
+    // and scrolled)
+    let p = popover.downgrade();
+    glib::idle_add_local_once(move || {
+        if let Some(p) = p.upgrade() {
+            p.present();
+        }
+    });
+}

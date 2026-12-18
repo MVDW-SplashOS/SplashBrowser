@@ -876,14 +876,7 @@ fn extension_menu(
     add("Manage Extensions", "manage", Box::new(move || manage()));
     let popover = gtk::PopoverMenu::from_model(Some(&model));
     popover.insert_action_group("ext", Some(&actions));
-    popover.set_parent(button);
-    popover.set_has_arrow(false);
-    popover.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-    popover.connect_closed(|p| {
-        let p = p.clone();
-        glib::idle_add_local_once(move || p.unparent());
-    });
-    popover.popup();
+    crate::ui::popup_at(&popover, button.upcast_ref(), x, y);
 }
 
 /// Chrome sizes a popup to its page, up to 800×600.

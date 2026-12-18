@@ -50,6 +50,8 @@ struct Inner {
     /// What the user typed (the address bar may show a completion or the
     /// chosen row instead).
     typed: RefCell<String>,
+    /// The address completed in place: (what was typed, the whole address).
+    inline: RefCell<Option<(String, String)>>,
     /// Our own changes to the text are not typing.
     quiet: Cell<bool>,
     /// Requests for search suggestions; answers to older ones are dropped.
@@ -100,6 +102,7 @@ pub fn attach(entry: &gtk::Entry, layer: &gtk::Overlay, prefs: Prefs, private: b
         go,
         rows: RefCell::new(Vec::new()),
         typed: RefCell::new(String::new()),
+        inline: RefCell::new(None),
         quiet: Cell::new(false),
         generation: Cell::new(0),
         pending: RefCell::new(None),
@@ -111,7 +114,15 @@ pub fn attach(entry: &gtk::Entry, layer: &gtk::Overlay, prefs: Prefs, private: b
         if inner.quiet.get() || !entry.state_flags().contains(gtk::StateFlags::FOCUS_WITHIN) {
             return;
         }
-        let text = entry.text().to_string();
+        let mut text = entry.text().to_string();
+        // typing replaces the completed part, which is selected; when the
+        // selection was lost (an input method that missed our change), the
+        // keys went in before it ("di" + "scor" + "scord.com/"): drop it
+        let inline = inner.inline.take();
+        if let Some(fixed) = inline.and_then(|(typed, full)| without_stale_completion(&text, &typed, &full)) {
+            inner.set_text(&fixed);
+            text = fixed;
+        }
         let grew = {
             let typed = inner.typed.borrow();
             text.len() > typed.len() && text.starts_with(typed.as_str())
@@ -195,6 +206,14 @@ pub fn attach(entry: &gtk::Entry, layer: &gtk::Overlay, prefs: Prefs, private: b
     });
 }
 
+/// `text` after typing on while `typed` was completed to `full`: what was
+/// typed, when the completed part stayed behind the new keys.
+fn without_stale_completion(text: &str, typed: &str, full: &str) -> Option<String> {
+    let tail = full.get(typed.len()..)?;
+    (!tail.is_empty() && text.len() > full.len() && text.starts_with(typed) && text.ends_with(tail))
+        .then(|| text[..text.len() - tail.len()].to_string())
+}
+
 impl Inner {
     fn set_text(&self, text: &str) {
         self.quiet.set(true);
@@ -227,6 +246,7 @@ impl Inner {
             }
             this.set_text(&full);
             this.entry.select_region(text.chars().count() as i32, -1);
+            *this.inline.borrow_mut() = Some((text, full));
         });
     }
 
@@ -414,5 +434,14 @@ mod tests {
         let v = serde_json::json!(["rust gt", ["rust gtk", "rust gtk4"]]);
         assert_eq!(super::parse(&v), ["rust gtk", "rust gtk4"]);
         assert!(super::parse(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn stale_completion() {
+        let f = |t| super::without_stale_completion(t, "di", "discord.com/");
+        assert_eq!(f("discorscord.com/").as_deref(), Some("discor"));
+        assert_eq!(f("discord.com/"), None);
+        assert_eq!(f("dis"), None);
+        assert_eq!(f("di"), None);
     }
 }

@@ -177,6 +177,14 @@ pub fn show(view: &WebView, menu: &ContextMenu, session: Session, run: Rc<dyn Fn
         }
     ));
     popover.popup();
+    // fit it to its rows once they have their real size (it came out short
+    // and scrolled)
+    let p = popover.downgrade();
+    glib::idle_add_local_once(move || {
+        if let Some(p) = p.upgrade() {
+            p.present();
+        }
+    });
 }
 
 /// What CEF's extensions add to this menu: [{label, command, kind, checked,
