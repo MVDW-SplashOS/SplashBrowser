@@ -1,6 +1,6 @@
 //! The browser's own list of downloads, for systems without SplashOS
-//! Downloads (on SplashOS that app lists them). Kept in
-//! `$XDG_DATA_HOME/splash-browser/downloads.json`; the Downloads dialog
+//! Downloads (on SplashOS that app lists them). Kept in the browser's
+//! database (`db.rs`, table `downloads`); the Downloads dialog
 //! (Ctrl+Shift+Y) shows it, and a toolbar button appears once something
 //! downloads.
 
@@ -11,7 +11,8 @@ use std::rc::Rc;
 
 use adw::prelude::*;
 use gtk::{gio, glib};
-use serde_json::{Value, json};
+use rusqlite::{Connection, params};
+use serde_json::Value;
 use splash_engine::{DownloadProgress, DownloadState};
 
 /// Kept at most.
@@ -27,6 +28,8 @@ pub enum State {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Item {
+    /// Its row in the database.
+    row: i64,
     pub url: String,
     pub path: PathBuf,
     pub received: i64,
@@ -53,32 +56,22 @@ impl State {
 }
 
 impl Item {
-    fn to_json(&self) -> Value {
-        json!({
-            "url": self.url,
-            "path": self.path.display().to_string(),
-            "received": self.received,
-            "total": self.total,
-            "state": self.state.name(),
-            "started": self.started,
-        })
-    }
-
     /// One the browser kept (one that ran is read as failed: the browser
     /// stopped while it ran).
-    fn from_json(v: &Value) -> Option<Item> {
-        let state = match v["state"].as_str()? {
+    fn from_row(r: &rusqlite::Row) -> rusqlite::Result<Item> {
+        let state = match r.get::<_, String>(5)?.as_str() {
             "done" => State::Done,
             "cancelled" => State::Cancelled,
             _ => State::Failed,
         };
-        Some(Item {
-            url: v["url"].as_str()?.into(),
-            path: PathBuf::from(v["path"].as_str()?),
-            received: v["received"].as_i64().unwrap_or(0),
-            total: v["total"].as_i64().unwrap_or(-1),
+        Ok(Item {
+            row: r.get(0)?,
+            url: r.get(1)?,
+            path: PathBuf::from(r.get::<_, String>(2)?),
+            received: r.get(3)?,
+            total: r.get(4)?,
             state,
-            started: v["started"].as_i64().unwrap_or(0),
+            started: r.get(6)?,
             id: None,
             speed: 0,
         })
@@ -99,7 +92,7 @@ pub enum Change {
 type Handler = Rc<dyn Fn(Change)>;
 
 struct Inner {
-    path: PathBuf,
+    db: Rc<Connection>,
     /// newest first
     items: RefCell<Vec<Item>>,
     handlers: RefCell<Vec<Handler>>,
@@ -116,7 +109,13 @@ thread_local! {
 
 pub fn store() -> Downloads {
     STORE.with_borrow_mut(|s| {
-        s.get_or_insert_with(|| Downloads::at(&glib::user_data_dir().join("splash-browser/downloads.json"))).clone()
+        s.get_or_insert_with(|| {
+            let db = crate::db::shared();
+            // the downloads.json of earlier versions
+            crate::db::import_once("downloads.json", |text| import_json(&db, text));
+            Downloads::with(db)
+        })
+        .clone()
     })
 }
 
@@ -125,14 +124,27 @@ fn now() -> i64 {
 }
 
 impl Downloads {
+    /// The list in the database at `path` (for tests).
     pub fn at(path: &Path) -> Downloads {
-        let items: Vec<Item> = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.as_array().map(|a| a.iter().filter_map(Item::from_json).collect()))
-            .unwrap_or_default();
+        Downloads::with(Rc::new(crate::db::open_or_memory(path)))
+    }
+
+    fn with(db: Rc<Connection>) -> Downloads {
+        let load = |db: &Connection| -> rusqlite::Result<Vec<Item>> {
+            let mut st = db.prepare(
+                "SELECT id, url, path, received, total, state, started FROM downloads
+                 ORDER BY started DESC, id DESC LIMIT ?1",
+            )?;
+            st.query_map([LIMIT as i64], Item::from_row)?.collect()
+        };
+        let items = crate::db::check("read the downloads", load(&db)).unwrap_or_default();
+        // the browser stopped while these ran
+        crate::db::check(
+            "mark stopped downloads",
+            db.execute("UPDATE downloads SET state = 'failed' WHERE state = 'running'", []),
+        );
         Downloads(Rc::new(Inner {
-            path: path.to_path_buf(),
+            db,
             items: RefCell::new(items),
             handlers: RefCell::default(),
             active: Cell::new(false),
@@ -167,19 +179,41 @@ impl Downloads {
         }
     }
 
-    fn save(&self) {
-        let items: Vec<Value> = self.0.items.borrow().iter().take(LIMIT).map(Item::to_json).collect();
-        let Ok(text) = serde_json::to_string(&items) else { return };
-        if let Some(dir) = self.0.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let new = self.0.path.with_extension("json.new");
-        if let Err(e) = std::fs::write(&new, text).and_then(|_| std::fs::rename(&new, &self.0.path)) {
-            log::warn!("downloads: cannot write {}: {e}", self.0.path.display());
-        }
+    /// Write an item's row again.
+    fn write(&self, i: &Item) {
+        crate::db::check(
+            "update a download",
+            self.0.db.execute(
+                "UPDATE downloads SET url = ?2, path = ?3, received = ?4, total = ?5, state = ?6 WHERE id = ?1",
+                params![i.row, i.url, i.path.display().to_string(), i.received, i.total, i.state.name()],
+            ),
+        );
     }
 
-    fn add(&self, item: Item) {
+    fn add(&self, mut item: Item) {
+        let db = &self.0.db;
+        let inserted = db.execute(
+            "INSERT INTO downloads (url, path, received, total, state, started) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                item.url,
+                item.path.display().to_string(),
+                item.received,
+                item.total,
+                item.state.name(),
+                item.started
+            ],
+        );
+        if crate::db::check("add a download", inserted).is_some() {
+            item.row = db.last_insert_rowid();
+        }
+        // the oldest go
+        crate::db::check(
+            "trim the downloads",
+            db.execute(
+                "DELETE FROM downloads WHERE id NOT IN (SELECT id FROM downloads ORDER BY started DESC, id DESC LIMIT ?1)",
+                [LIMIT as i64],
+            ),
+        );
         let mut items = self.0.items.borrow_mut();
         items.insert(0, item);
         items.truncate(LIMIT);
@@ -193,11 +227,12 @@ impl Downloads {
             i.path = path.into();
             i.total = total;
         }
-        if self.item(id).is_some() {
-            self.save();
+        if let Some(i) = self.item(id) {
+            self.write(&i);
             return self.emit(Change::List);
         }
         self.add(Item {
+            row: 0,
             url: url.into(),
             path: path.into(),
             received: 0,
@@ -208,7 +243,6 @@ impl Downloads {
             speed: 0,
         });
         self.0.active.set(true);
-        self.save();
         self.emit(Change::List);
     }
 
@@ -245,7 +279,10 @@ impl Downloads {
         if state == State::Running {
             self.emit(Change::Progress(p.id));
         } else {
-            self.save();
+            // written when it ends, not at every report
+            if let Some(i) = self.item(p.id) {
+                self.write(&i);
+            }
             self.emit(Change::List);
         }
     }
@@ -253,6 +290,7 @@ impl Downloads {
     /// A page saved (it has no download of the engine).
     pub fn saved(&self, url: &str, path: &Path, size: i64) {
         self.add(Item {
+            row: 0,
             url: url.into(),
             path: path.into(),
             received: size,
@@ -263,7 +301,6 @@ impl Downloads {
             speed: 0,
         });
         self.0.active.set(true);
-        self.save();
         self.emit(Change::List);
     }
 
@@ -274,18 +311,52 @@ impl Downloads {
             if items.get(index).is_none_or(|i| i.state == State::Running) {
                 return;
             }
-            items.remove(index);
+            let gone = items.remove(index);
+            crate::db::check("remove a download", self.0.db.execute("DELETE FROM downloads WHERE id = ?1", [gone.row]));
         }
-        self.save();
         self.emit(Change::List);
     }
 
     /// Take every finished download off the list.
     pub fn clear(&self) {
         self.0.items.borrow_mut().retain(|i| i.state == State::Running);
-        self.save();
+        crate::db::check(
+            "clear the downloads",
+            self.0.db.execute("DELETE FROM downloads WHERE state <> 'running'", []),
+        );
         self.emit(Change::List);
     }
+}
+
+/// The downloads.json of earlier versions: [{url, path, received, total,
+/// state, started}].
+fn import_json(db: &Connection, text: &str) {
+    let Ok(Value::Array(items)) = serde_json::from_str::<Value>(text) else { return };
+    let run = || -> rusqlite::Result<()> {
+        let tx = db.unchecked_transaction()?;
+        // oldest first, so that the newest get the highest ids
+        for v in items.iter().rev() {
+            let (Some(url), Some(path)) = (v["url"].as_str(), v["path"].as_str()) else { continue };
+            let state = match v["state"].as_str() {
+                Some("done") => "done",
+                Some("cancelled") => "cancelled",
+                _ => "failed",
+            };
+            tx.execute(
+                "INSERT INTO downloads (url, path, received, total, state, started) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![
+                    url,
+                    path,
+                    v["received"].as_i64().unwrap_or(0),
+                    v["total"].as_i64().unwrap_or(-1),
+                    state,
+                    v["started"].as_i64().unwrap_or(0)
+                ],
+            )?;
+        }
+        tx.commit()
+    };
+    crate::db::check("import downloads.json", run());
 }
 
 // ---- how a download is shown ---------------------------------------------------
@@ -564,7 +635,7 @@ mod tests {
     fn keeps_downloads() {
         let dir = std::env::temp_dir().join(format!("splash-download-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("downloads.json");
+        let path = dir.join("browser.sqlite");
         let d = Downloads::at(&path);
         let changes = Rc::new(RefCell::new(Vec::new()));
         let c = changes.clone();
@@ -608,6 +679,19 @@ mod tests {
         d.remove(0);
         assert_eq!(d.items().len(), 1, "a running download stays");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn imports_the_old_file() {
+        let db = crate::db::open_or_memory(Path::new("/nonexistent/dir/x.sqlite"));
+        import_json(
+            &db,
+            r#"[{"url": "https://e.example/new.iso", "path": "/d/new.iso", "received": 5, "total": 5, "state": "done", "started": 20},
+                {"url": "https://e.example/old.iso", "path": "/d/old.iso", "received": 1, "total": 9, "state": "running", "started": 10}]"#,
+        );
+        let d = Downloads::with(Rc::new(db));
+        let names: Vec<(String, State)> = d.items().iter().map(|i| (i.name(), i.state)).collect();
+        assert_eq!(names, [("new.iso".to_string(), State::Done), ("old.iso".to_string(), State::Failed)]);
     }
 
     #[test]

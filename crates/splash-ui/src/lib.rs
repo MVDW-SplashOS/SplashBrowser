@@ -4,6 +4,7 @@
 pub mod address;
 pub mod bookmarks;
 mod context_menu;
+mod db;
 pub mod download_list;
 pub mod downloads;
 mod error_page;

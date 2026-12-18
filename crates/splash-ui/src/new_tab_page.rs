@@ -7,7 +7,6 @@
 
 use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
-use std::path::PathBuf;
 use std::rc::Rc;
 
 use adw::prelude::*;
@@ -72,23 +71,31 @@ fn site_letter(host: &str) -> String {
     name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
 }
 
-fn hidden_path() -> PathBuf {
-    glib::user_data_dir().join("splash-browser").join("new-tab-hidden.json")
-}
-
+/// Sites taken off the new tab page (table `hidden_sites`).
 fn hidden() -> BTreeSet<String> {
-    std::fs::read_to_string(hidden_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    let db = crate::db::shared();
+    // the new-tab-hidden.json of earlier versions
+    crate::db::import_once("new-tab-hidden.json", |text| {
+        let hosts: Vec<String> = serde_json::from_str(text).unwrap_or_default();
+        for host in hosts {
+            crate::db::check(
+                "import a hidden site",
+                db.execute("INSERT OR IGNORE INTO hidden_sites (host) VALUES (?1)", [host]),
+            );
+        }
+    });
+    let read = || -> rusqlite::Result<BTreeSet<String>> {
+        let mut st = db.prepare("SELECT host FROM hidden_sites")?;
+        st.query_map([], |r| r.get(0))?.collect()
+    };
+    crate::db::check("read the hidden sites", read()).unwrap_or_default()
 }
 
 fn hide(host: &str) {
-    let mut set = hidden();
-    set.insert(host.to_string());
-    let path = hidden_path();
-    let saved = std::fs::create_dir_all(path.parent().unwrap_or(&path))
-        .and_then(|()| std::fs::write(&path, serde_json::to_string(&set).unwrap_or_default()));
-    if let Err(e) = saved {
-        log::warn!("{}: {e}", path.display());
-    }
+    crate::db::check(
+        "hide a site",
+        crate::db::shared().execute("INSERT OR IGNORE INTO hidden_sites (host) VALUES (?1)", [host]),
+    );
     // every open new tab page
     history::store().touch();
 }

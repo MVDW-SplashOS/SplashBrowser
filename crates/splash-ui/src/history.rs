@@ -1,18 +1,20 @@
-//! Browsing history: one entry per address (title, visits, last visit),
-//! newest first, in `$XDG_DATA_HOME/splash-browser/history.json`
-//! (`SPLASH_HISTORY` names another file, for tests). Private windows add
-//! nothing. The address bar's suggestions come from here (see omnibox.rs).
+//! Browsing history: pages (address, title) and each visit, in the
+//! browser's database (`db.rs`: tables `pages` and `visits`). Shown and
+//! searched as one entry per address (title, visits, last visit), newest
+//! first, kept in memory too. Private windows add nothing. The address
+//! bar's suggestions come from here (see omnibox.rs).
 
 use std::cell::{OnceCell, RefCell};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use adw::prelude::*;
 use gtk::glib;
-use serde_json::{Value, json};
+use rusqlite::{Connection, params};
+use serde_json::Value;
 
-use crate::favicons;
+use crate::{db, favicons};
 
 /// Kept at most; the oldest go.
 const LIMIT: usize = 20_000;
@@ -34,9 +36,8 @@ impl Entry {
 }
 
 struct Inner {
-    path: PathBuf,
+    db: Rc<Connection>,
     entries: RefCell<Vec<Entry>>,
-    save_pending: std::cell::Cell<bool>,
     listeners: RefCell<Vec<Rc<dyn Fn()>>>,
 }
 
@@ -51,10 +52,10 @@ thread_local! {
 pub fn store() -> History {
     STORE.with(|s| {
         s.get_or_init(|| {
-            let path = std::env::var_os("SPLASH_HISTORY")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| glib::user_data_dir().join("splash-browser").join("history.json"));
-            History::at(&path)
+            let db = db::shared();
+            // the history.json of earlier versions
+            db::import_once("history.json", |text| import_json(&db, text));
+            History::with(db)
         })
         .clone()
     })
@@ -70,31 +71,23 @@ fn worth_keeping(url: &str) -> bool {
 }
 
 impl History {
+    /// The history in the database at `path` (for tests).
     pub fn at(path: &Path) -> Self {
-        let value: Value =
-            std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-        let mut entries: Vec<Entry> = value["entries"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|e| {
-                        Some(Entry {
-                            url: e["url"].as_str()?.to_string(),
-                            title: e["title"].as_str().unwrap_or_default().to_string(),
-                            visits: e["visits"].as_u64().unwrap_or(1).min(u32::MAX as u64) as u32,
-                            last: e["last"].as_i64().unwrap_or(0),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        entries.sort_by_key(|e| std::cmp::Reverse(e.last));
-        Self(Rc::new(Inner {
-            path: path.to_path_buf(),
-            entries: RefCell::new(entries),
-            save_pending: Default::default(),
-            listeners: RefCell::new(Vec::new()),
-        }))
+        History::with(Rc::new(db::open_or_memory(path)))
+    }
+
+    fn with(db: Rc<Connection>) -> Self {
+        // the oldest pages go once there are too many
+        db::check(
+            "trim the history",
+            db.execute(
+                "DELETE FROM pages WHERE id NOT IN
+                   (SELECT page FROM visits GROUP BY page ORDER BY MAX(time) DESC LIMIT ?1)",
+                [LIMIT as i64],
+            ),
+        );
+        let entries = load(&db);
+        Self(Rc::new(Inner { db, entries: RefCell::new(entries), listeners: RefCell::new(Vec::new()) }))
     }
 
     /// Newest first.
@@ -127,6 +120,21 @@ impl History {
             entries.insert(at, entry);
             entries.truncate(LIMIT);
         }
+        let db = &self.0.db;
+        db::check(
+            "record a visit",
+            db.execute(
+                "INSERT INTO pages (url, title) VALUES (?1, ?2)
+                 ON CONFLICT (url) DO UPDATE SET title = CASE WHEN ?2 = '' THEN title ELSE ?2 END",
+                params![url, title],
+            )
+            .and_then(|_| {
+                db.execute(
+                    "INSERT INTO visits (page, time) SELECT id, ?2 FROM pages WHERE url = ?1",
+                    params![url, when],
+                )
+            }),
+        );
         self.changed();
     }
 
@@ -146,18 +154,31 @@ impl History {
             }
         };
         if changed {
+            db::check(
+                "set a title",
+                self.0.db.execute("UPDATE pages SET title = ?2 WHERE url = ?1", params![url, title]),
+            );
             self.changed();
         }
     }
 
     pub fn remove(&self, url: &str) {
         self.0.entries.borrow_mut().retain(|e| e.url != url);
+        db::check("remove a page", self.0.db.execute("DELETE FROM pages WHERE url = ?1", [url]));
         self.changed();
     }
 
-    /// Forgets visits since `since` (Unix time); 0: all of it.
+    /// Forgets the visits since `since` (Unix time; 0: all of them), and
+    /// pages that have no visits left. A page visited before keeps those
+    /// visits.
     pub fn clear_since(&self, since: i64) {
-        self.0.entries.borrow_mut().retain(|e| e.last < since);
+        let db = &self.0.db;
+        db::check(
+            "clear the history",
+            db.execute("DELETE FROM visits WHERE time >= ?1", [since])
+                .and_then(|_| db.execute("DELETE FROM pages WHERE id NOT IN (SELECT page FROM visits)", [])),
+        );
+        *self.0.entries.borrow_mut() = load(db);
         self.changed();
     }
 
@@ -236,33 +257,53 @@ impl History {
         for f in listeners {
             f();
         }
-        // written a moment later: page loads come in bursts
-        if !self.0.save_pending.replace(true) {
-            let this = self.clone();
-            glib::timeout_add_local_once(Duration::from_secs(2), move || {
-                this.0.save_pending.set(false);
-                this.save();
-            });
-        }
     }
+}
 
-    pub fn save(&self) {
-        let entries: Vec<Value> = self
-            .0
-            .entries
-            .borrow()
-            .iter()
-            .map(|e| json!({"url": e.url, "title": e.title, "visits": e.visits, "last": e.last}))
-            .collect();
-        let text = serde_json::to_string(&json!({ "entries": entries })).unwrap_or_default();
-        if let Some(dir) = self.0.path.parent() {
-            let _ = std::fs::create_dir_all(dir);
+/// One entry per page, newest first.
+fn load(db: &Connection) -> Vec<Entry> {
+    let query = |db: &Connection| -> rusqlite::Result<Vec<Entry>> {
+        let mut st = db.prepare(
+            "SELECT url, title, COUNT(*), MAX(time) FROM pages JOIN visits ON visits.page = pages.id
+             GROUP BY pages.id ORDER BY MAX(time) DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([LIMIT as i64], |r| {
+            Ok(Entry {
+                url: r.get(0)?,
+                title: r.get(1)?,
+                visits: r.get::<_, i64>(2)?.clamp(0, u32::MAX as i64) as u32,
+                last: r.get(3)?,
+            })
+        })?;
+        rows.collect()
+    };
+    db::check("read the history", query(db)).unwrap_or_default()
+}
+
+/// The history.json of earlier versions: {"entries": [{url, title, visits,
+/// last}]}. Its visits all count at the last one (no more than 100).
+fn import_json(db: &Connection, text: &str) {
+    let Ok(value) = serde_json::from_str::<Value>(text) else { return };
+    let run = || -> rusqlite::Result<()> {
+        let tx = db.unchecked_transaction()?;
+        for e in value["entries"].as_array().into_iter().flatten() {
+            let Some(url) = e["url"].as_str() else { continue };
+            let title = e["title"].as_str().unwrap_or_default();
+            let last = e["last"].as_i64().unwrap_or(0);
+            tx.execute(
+                "INSERT INTO pages (url, title) VALUES (?1, ?2) ON CONFLICT (url) DO NOTHING",
+                params![url, title],
+            )?;
+            for _ in 0..e["visits"].as_u64().unwrap_or(1).clamp(1, 100) {
+                tx.execute(
+                    "INSERT INTO visits (page, time) SELECT id, ?2 FROM pages WHERE url = ?1",
+                    params![url, last],
+                )?;
+            }
         }
-        let tmp = self.0.path.with_extension("json.tmp");
-        if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, &self.0.path)).is_err() {
-            log::warn!("cannot write {}", self.0.path.display());
-        }
-    }
+        tx.commit()
+    };
+    db::check("import history.json", run());
 }
 
 /// An address without its scheme and "www.".
@@ -442,6 +483,7 @@ fn clear_dialog(parent: &gtk::Button) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn temp() -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -451,7 +493,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        dir.join("history.json")
+        dir.join("browser.sqlite")
     }
 
     #[test]
@@ -475,14 +517,31 @@ mod tests {
         assert_eq!(h.complete("nothing"), None);
         assert_eq!(h.complete("youtube.com/"), Some("youtube.com/watch?v=x".into()));
         h.set_title("https://github.com/rust-lang/rust", "rust-lang/rust");
-        h.save();
         let again = History::at(&path);
         assert_eq!(again.entries(), h.entries());
+        // the last hour goes, the visits before it stay
         again.clear_since(250);
-        assert_eq!(again.entries().len(), 2);
+        assert_eq!(again.entries().len(), 3);
         assert!(again.entries().iter().all(|e| e.last < 250));
+        let youtube = again.entries().into_iter().find(|e| e.url == "https://www.youtube.com/").unwrap();
+        assert_eq!((youtube.visits, youtube.last, youtube.title.as_str()), (1, 100, "YouTube"));
         again.remove("https://www.youtube.com/");
         again.clear_since(0);
         assert!(again.entries().is_empty());
+        assert!(History::at(&path).entries().is_empty());
+    }
+
+    #[test]
+    fn imports_the_old_file() {
+        let db = db::open_or_memory(Path::new("/nonexistent/dir/x.sqlite"));
+        import_json(
+            &db,
+            r#"{"entries": [{"url": "https://a.example/", "title": "A", "visits": 3, "last": 50},
+                            {"url": "https://b.example/", "title": "", "visits": 1, "last": 70}]}"#,
+        );
+        let h = History::with(Rc::new(db));
+        let e = h.entries();
+        assert_eq!(e.len(), 2);
+        assert_eq!((e[0].url.as_str(), e[1].visits, e[1].title.as_str()), ("https://b.example/", 3, "A"));
     }
 }

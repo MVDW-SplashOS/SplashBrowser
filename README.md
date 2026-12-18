@@ -169,13 +169,29 @@ Not on SplashOS the browser handles downloads itself
 (`download_list.rs`): files go to the folder of its Settings (the Downloads
 folder by default), its Downloads dialog lists them (`Ctrl+Shift+Y`, and a
 toolbar button once something downloads) with progress, Cancel, Open and
-Show in Folder, kept in `$XDG_DATA_HOME/splash-browser/downloads.json`.
+Show in Folder, kept in the browser's database (below).
 Magnet links go to the system's torrent app, and `.torrent` files download
 like any other file.
 
 On SplashOS without Downloads running, files go to the Downloads folder
 and pages can still be saved, but videos cannot. The save dialog is `GtkFileChooserNative`: the
 newer `GtkFileDialog` has no choices.
+
+### The database
+
+History (pages and each visit), the browser's own downloads list and the
+sites taken off the new tab page are in one SQLite database,
+`$XDG_DATA_HOME/splash-browser/browser.sqlite` (`crates/splash-ui/src/db.rs`;
+the schema grows by `PRAGMA user_version` steps). They are written often
+or searched; a visit is one row, not the whole file again, and clearing
+the last hour forgets only that hour's visits. SQLite is built in
+(rusqlite's `bundled`). The JSON files of earlier versions
+(`history.json`, `downloads.json`, `new-tab-hidden.json`) are read in at
+the first start and kept as `*.json.imported`.
+
+Small documents stay JSON: the bookmarks (`bookmarks.json`, as Chrome
+keeps them), the settings (SplashOS Settings' format) and the extension
+registry.
 
 ### File choosers
 
@@ -235,7 +251,7 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 | `SPLASH_EXTENSIONS_DIR` | installed extensions |
 | `SPLASH_FAVICONS_DIR` | site icons for bookmarks (default `$XDG_CACHE_HOME/splash-browser/favicons`) |
 | `SPLASH_BOOKMARKS` | bookmarks file (default `$XDG_DATA_HOME/splash-browser/bookmarks.json`) |
-| `SPLASH_HISTORY` | history file (default `$XDG_DATA_HOME/splash-browser/history.json`) |
+| `SPLASH_DATABASE` | the browser's database (default `$XDG_DATA_HOME/splash-browser/browser.sqlite`) |
 | `SPLASH_OZONE` | Chromium's Ozone platform, default `wayland` |
 | `SPLASH_CEF_FLAGS` | extra Chromium switches, space-separated |
 | `SPLASH_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
