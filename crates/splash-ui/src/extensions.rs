@@ -887,7 +887,9 @@ fn extension_menu(
 const POPUP_MIN: (i32, i32) = (25, 25);
 const POPUP_MAX: (i32, i32) = (800, 600);
 /// What the page needs, as Chrome's auto-resizing popups measure it: laid
-/// out at its natural width (`max-content`) and no height, how far its
+/// out at its least width (`min-content`: Blink's FrameViewAutoSizeInfo
+/// takes the layout's ComputeMinimumWidth, so text wraps and the page's
+/// min-width decides) and no height, how far its
 /// content reaches; then its own style is put back (one task: nothing is
 /// drawn meanwhile). So popups shrink as well as grow, and a page clipping
 /// itself (Passbolt's 380px panel in an `overflow: hidden` wrapper) still
@@ -909,7 +911,7 @@ const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document
     const scrolled = []; for (const e of [d, b, ...kids]) if (e.scrollTop || e.scrollLeft) scrolled.push([e, e.scrollLeft, e.scrollTop]); \
     for (const [e] of scrolled) e.scrollTo(0, 0); \
     const saved = d.getAttribute('style'); \
-    d.style.setProperty('width', 'max-content', 'important'); \
+    d.style.setProperty('width', 'min-content', 'important'); \
     d.style.setProperty('height', '0', 'important'); d.style.setProperty('min-height', '0', 'important'); \
     const cs = getComputedStyle(b), br = b.getBoundingClientRect(); \
     let w = br.right, h = br.bottom; \
