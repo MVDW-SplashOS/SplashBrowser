@@ -537,6 +537,12 @@ pub fn style_private_windows() {
     tab_groups::style();
 }
 
+/// What the free space above the tab strip stands for.
+enum Edge {
+    Tab(gtk::Widget, adw::TabPage),
+    NewTab,
+}
+
 /// The bar's tabs (AdwTab is private, but has a "page").
 fn tabs_in(bar: &adw::TabBar) -> Vec<(gtk::Widget, adw::TabPage)> {
     let mut tabs = Vec::new();
@@ -719,8 +725,8 @@ fn site_of(uri: &str) -> String {
 impl Inner {
     fn connect(self: &Rc<Self>, app: &adw::Application) {
         self.connect_tab_drag();
-        self.connect_hover_cards();
-        self.connect_edge_clicks();
+        let card = self.connect_hover_cards();
+        self.connect_edge_clicks(card);
         self.connect_address_drop();
         let w = &self.window;
         let this = Rc::downgrade(self);
@@ -1403,42 +1409,63 @@ impl Inner {
     /// Hovering a tab shows a card: its title, its site and a picture of
     /// the page as it was last shown (none for a tab never shown). It comes
     /// after a moment, at once while moving from tab to tab.
-    fn connect_hover_cards(self: &Rc<Self>) {
+    fn connect_hover_cards(self: &Rc<Self>) -> HoverCard {
         let card = HoverCard::new(&self.tab_bar);
-        let motion = gtk::EventControllerMotion::new();
-        let this = Rc::downgrade(self);
-        let c = card.clone();
-        motion.connect_motion(move |_, x, y| {
-            let Some(this) = this.upgrade() else { return };
-            match tab_at(&this.tab_bar, x, y) {
-                Some((tab, page)) => {
-                    // the card says what AdwTab's tooltip would
-                    tab.set_has_tooltip(false);
-                    let view = this.tab_for_page(&page);
-                    // an empty tab has nothing to show
-                    let uri = view.as_ref().map(|v| v.uri().to_string()).unwrap_or_default();
-                    if uri.is_empty() || uri == "about:blank" {
-                        c.hide();
-                        return;
-                    }
-                    c.hover(&this.tab_bar, &tab, &page, view.as_ref());
-                }
-                None => c.hide(),
-            }
-        });
-        let c = card.clone();
-        motion.connect_leave(move |_| c.hide());
-        self.tab_bar.add_controller(motion);
         let press = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
-        let c = card;
+        let c = card.clone();
         press.connect_pressed(move |_, _, _, _| c.hide());
         self.tab_bar.add_controller(press);
+        card
     }
 
-    /// A click in the free space above a tab (or the new-tab button)
-    /// counts as one on it: with the window maximized or fullscreen, a
-    /// flick to the screen's top edge lands there. The tabs look as before.
-    fn connect_edge_clicks(self: &Rc<Self>) {
+    /// The card for `tab`, or none for an empty one.
+    fn show_card(&self, card: &HoverCard, tab: &gtk::Widget, page: &adw::TabPage) {
+        // the card says what AdwTab's tooltip would
+        tab.set_has_tooltip(false);
+        let view = self.tab_for_page(page);
+        // an empty tab has nothing to show
+        let uri = view.as_ref().map(|v| v.uri().to_string()).unwrap_or_default();
+        if uri.is_empty() || uri == "about:blank" {
+            card.hide();
+            return;
+        }
+        card.hover(&self.tab_bar, tab, page, view.as_ref());
+    }
+
+    /// What the free space above the tab strip at `x`, `y` (window
+    /// coordinates) stands for: the tab or new-tab button below it. None
+    /// where a tab or button is itself under the pointer.
+    fn edge_target(&self, x: f64, y: f64) -> Option<Edge> {
+        let window = self.window.upcast_ref::<gtk::Widget>();
+        let bar = self.tab_bar.compute_bounds(window)?;
+        if y >= bar.y() as f64 {
+            return None;
+        }
+        let mut picked = window.pick(x, y, gtk::PickFlags::DEFAULT);
+        while let Some(w) = picked {
+            if w.type_().name() == "AdwTab" || w.is::<gtk::Button>() {
+                return None;
+            }
+            picked = w.parent();
+        }
+        let above = |w: &gtk::Widget| {
+            w.is_mapped()
+                && w.compute_bounds(window).is_some_and(|b| {
+                    let (bx, by) = (b.x() as f64, b.y() as f64);
+                    x >= bx && x < bx + b.width() as f64 && y < by
+                })
+        };
+        if let Some((tab, page)) = tabs_in(&self.tab_bar).into_iter().find(|(t, _)| above(t)) {
+            return Some(Edge::Tab(tab, page));
+        }
+        above(self.new_tab_button.upcast_ref()).then_some(Edge::NewTab)
+    }
+
+    /// The free space above a tab (or the new-tab button) acts as part of
+    /// it: with the window maximized or fullscreen, a flick to the screen's
+    /// top edge lands there. Hovering there lights the tab and shows its
+    /// card; a click picks it. The tabs look as before.
+    fn connect_edge_clicks(self: &Rc<Self>, card: HoverCard) {
         let gesture = gtk::GestureClick::builder().button(1).propagation_phase(gtk::PropagationPhase::Capture).build();
         let this = Rc::downgrade(self);
         gesture.connect_pressed(move |g, n, x, y| {
@@ -1446,31 +1473,69 @@ impl Inner {
             if n != 1 {
                 return;
             }
-            let window = this.window.upcast_ref::<gtk::Widget>();
-            // a tab or a button under the pointer takes the click itself
-            let mut picked = window.pick(x, y, gtk::PickFlags::DEFAULT);
-            while let Some(w) = picked {
-                if w.type_().name() == "AdwTab" || w.is::<gtk::Button>() {
-                    return;
+            match this.edge_target(x, y) {
+                Some(Edge::Tab(_, page)) => {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    this.tab_view.set_selected_page(&page);
                 }
-                picked = w.parent();
-            }
-            let above = |w: &gtk::Widget| {
-                w.is_mapped()
-                    && w.compute_bounds(window).is_some_and(|b| {
-                        let (bx, by) = (b.x() as f64, b.y() as f64);
-                        x >= bx && x < bx + b.width() as f64 && y < by
-                    })
-            };
-            if let Some((_, page)) = tabs_in(&this.tab_bar).into_iter().find(|(t, _)| above(t)) {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                this.tab_view.set_selected_page(&page);
-            } else if above(this.new_tab_button.upcast_ref()) {
-                g.set_state(gtk::EventSequenceState::Claimed);
-                this.new_tab_button.emit_clicked();
+                Some(Edge::NewTab) => {
+                    g.set_state(gtk::EventSequenceState::Claimed);
+                    this.new_tab_button.emit_clicked();
+                }
+                None => {}
             }
         });
         self.window.add_controller(gesture);
+
+        // the widget lit from the free space above it
+        let lit: Rc<RefCell<Option<gtk::Widget>>> = Rc::default();
+        let motion = gtk::EventControllerMotion::new();
+        let this = Rc::downgrade(self);
+        let (l, c) = (lit.clone(), card.clone());
+        motion.connect_motion(move |_, x, y| {
+            let Some(this) = this.upgrade() else { return };
+            let window = this.window.upcast_ref::<gtk::Widget>();
+            let edge = this.edge_target(x, y);
+            let target = match &edge {
+                Some(Edge::Tab(tab, _)) => Some(tab.clone()),
+                Some(Edge::NewTab) => Some(this.new_tab_button.clone().upcast()),
+                None => None,
+            };
+            if *l.borrow() != target {
+                if let Some(old) = l.take() {
+                    // unless the pointer went onto it: GTK lights it then
+                    let on_it =
+                        window.pick(x, y, gtk::PickFlags::DEFAULT).is_some_and(|w| w == old || w.is_ancestor(&old));
+                    if !on_it {
+                        old.unset_state_flags(gtk::StateFlags::PRELIGHT);
+                    }
+                }
+                if let Some(w) = &target {
+                    w.set_state_flags(gtk::StateFlags::PRELIGHT, false);
+                }
+                l.replace(target);
+            }
+            // the card: for the tab under the pointer, or the one below it
+            let tab = match edge {
+                Some(Edge::Tab(tab, page)) => Some((tab, page)),
+                Some(Edge::NewTab) => None,
+                None => this
+                    .tab_bar
+                    .compute_point(window, &gtk::graphene::Point::new(0.0, 0.0))
+                    .and_then(|o| tab_at(&this.tab_bar, x - o.x() as f64, y - o.y() as f64)),
+            };
+            match tab {
+                Some((tab, page)) => this.show_card(&c, &tab, &page),
+                None => c.hide(),
+            }
+        });
+        motion.connect_leave(move |_| {
+            if let Some(old) = lit.take() {
+                old.unset_state_flags(gtk::StateFlags::PRELIGHT);
+            }
+            card.hide();
+        });
+        self.window.add_controller(motion);
     }
 
     fn connect_tab_drag(self: &Rc<Self>) {
