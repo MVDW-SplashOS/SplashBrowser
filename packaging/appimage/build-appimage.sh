@@ -7,10 +7,13 @@
 # and writes Surf-x86_64.AppImage at the top of the repository.
 #
 # BINARY: a release build of surf-browser (default: built now, in target/).
-# CEF_DIR: SplashOS's CEF build (the cef-<version> release of this
-# repository, or /usr/lib/cef; default: CEF_PATH from .cargo/config.toml,
-# the one cargo builds against): its runtime files go next to the binary,
-# as in the distro package. OUTPUT: the AppImage (default
+# CEF_DIR: SplashOS's CEF build (its runtime files: Release and Resources
+# of the cef-<version> release of this repository, or /usr/lib/cef). Default:
+# the release CI packs (CEF_RELEASE in .github/workflows/package.yml),
+# downloaded once into ~/.cache/surf-appimage and checked against its
+# .sha256. Not .cef/, the development tree: that is Spotify's stock CEF,
+# without our patches (one volume mixer entry, extensions, Tor, codecs).
+# The runtime files go next to the binary, as in the distro package. OUTPUT: the AppImage (default
 # Surf-x86_64.AppImage in the repository). ADBLOCK_DIR: resources.json and
 # lists/ (the release tarball's adblock/; default: adblock/ in the
 # repository when there is one), so content blocking works from the first
@@ -40,8 +43,28 @@ if [ -z "$bin" ]; then
 fi
 cef=${2:-}
 if [ -z "$cef" ]; then
-    rel=$(sed -n 's/^CEF_PATH *= *{ *value *= *"\([^"]*\)".*/\1/p' "$repo/.cargo/config.toml")
-    cef=$repo/${rel:-.cef}
+    ver=$(sed -n 's/^ *CEF_RELEASE: *"\([^"]*\)".*/\1/p' "$repo/.github/workflows/package.yml")
+    [ -n "$ver" ] || { echo "$0: no CEF_RELEASE in package.yml" >&2; exit 1; }
+    cache=${XDG_CACHE_HOME:-$HOME/.cache}/surf-appimage
+    cef=$cache/cef-$ver
+    if [ ! -f "$cef/libcef.so" ]; then
+        name=cef_binary_${ver}_codecs_linux64_minimal.tar.bz2
+        url=https://github.com/MVDW-SplashOS/SurfBrowser/releases/download/cef-$ver/$name
+        echo "downloading SplashOS's CEF $ver to $cef"
+        mkdir -p "$cache"
+        rm -rf "$cef" "$cef.part" "$cache/$name"
+        curl -fL --retry 3 -o "$cache/$name" "$url"
+        sum=$(curl -fsL --retry 3 "$url.sha256" | cut -d' ' -f1)
+        echo "$sum  $cache/$name" | sha256sum -c - > /dev/null \
+            || { echo "$0: $name does not match its .sha256" >&2; rm -f "$cache/$name"; exit 1; }
+        mkdir -p "$cef.part/dist"
+        tar -xjf "$cache/$name" -C "$cef.part/dist"
+        top=$(dirname "$(find "$cef.part/dist" -maxdepth 2 -type d -name Release | head -n1)")
+        mkdir "$cef.part/runtime"
+        cp -a "$top/Release/." "$top/Resources/." "$cef.part/runtime/"
+        mv "$cef.part/runtime" "$cef"
+        rm -rf "$cef.part" "$cache/$name"
+    fi
 fi
 out=${3:-$repo/Surf-x86_64.AppImage}
 adblock=${4:-}
