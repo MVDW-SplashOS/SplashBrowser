@@ -966,7 +966,9 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     let floor = Rc::new(Cell::new(0));
     // the overflow the popup last grew by, at which height: if growing did
     // not shrink it, it follows the popup's size and growing is given up
-    let grew = Rc::new(Cell::new(None::<(i32, i32)>));
+    // (overflow, height then, floor before)
+    let grew = Rc::new(Cell::new(None::<(i32, i32, i32)>));
+    let given_up = Rc::new(Cell::new(false));
     // measurements since it opened: shown when one changes nothing, or at
     // the latest after a second (a page that keeps changing)
     let ticks = Rc::new(Cell::new(0u32));
@@ -976,25 +978,35 @@ fn show_popup(button: &gtk::Widget, url: &str) {
         if view.is_loading() {
             return glib::ControlFlow::Continue;
         }
-        let (held, floor, ticks, grew) = (frame.downgrade(), floor.clone(), ticks.clone(), grew.clone());
+        let (held, floor, ticks, grew, given_up) =
+            (frame.downgrade(), floor.clone(), ticks.clone(), grew.clone(), given_up.clone());
         view.evaluate(SIZE_JS, move |size| {
             let (Some(frame), Some(size)) = (held.upgrade(), size) else { return };
             let n: Vec<i32> = size.split('x').filter_map(|v| v.parse().ok()).collect();
             let [w, h, over] = n[..] else { return };
             let now = frame.height();
+            let width = w.clamp(POPUP_MIN.0, POPUP_MAX.0);
             match grew.get() {
-                // given up
-                Some((-1, _)) => {}
-                // grown, and it overflows as much: back, and no more
-                Some((by, at)) if now > at && over >= by => {
-                    floor.set(at);
-                    grew.set(Some((-1, 0)));
+                // not at the page's width yet: text wraps otherwise, and the
+                // overflow says nothing (the first, at the popup's 52×28)
+                _ if frame.width() != width => {}
+                // not resized yet: the overflow is from before
+                Some((_, at, _)) if now == at => {}
+                // grown by it, and it overflows as much: it follows the
+                // popup's size; back, and no more
+                Some((by, _, before)) if over >= by => {
+                    floor.set(before);
+                    grew.set(None);
+                    given_up.set(true);
                 }
-                _ if over > 1 && now > 0 && now < POPUP_MAX.1 => {
-                    floor.set(floor.get().max(now + over));
-                    grew.set(Some((over, now)));
+                _ if !given_up.get() && over > 1 && now > 0 && now < POPUP_MAX.1 => {
+                    let before = floor.get();
+                    floor.set(before.max(now + over));
+                    grew.set(Some((over, now, before)));
                 }
-                _ => {}
+                // it helped (or nothing overflows): later overflow, from a
+                // new screen of the page, is judged afresh
+                _ => grew.set(None),
             }
             let want = (w.clamp(POPUP_MIN.0, POPUP_MAX.0), h.max(floor.get()).clamp(POPUP_MIN.1, POPUP_MAX.1));
             log::trace!("extension popup: measured {size} at {}x{now}, floor {}", frame.width(), floor.get());
