@@ -891,7 +891,10 @@ const POPUP_MAX: (i32, i32) = (800, 600);
 /// content reaches; then its own style is put back (one task: nothing is
 /// drawn meanwhile). So popups shrink as well as grow, and a page clipping
 /// itself (Passbolt's 380px panel in an `overflow: hidden` wrapper) still
-/// counts. Positioned elements (tooltips, hidden menus) don't. Also how far
+/// counts. Positioned elements (tooltips, hidden menus) don't. Measured
+/// scrolled to the top: a field focused in the still small popup scrolls
+/// its wrappers (Passbolt's passphrase), and all came out too high, the
+/// popup too short. Also how far
 /// the page overflows now, at the popup's height (`w`x`h`x`over`): a page
 /// whose height follows the window's measures too small that way, and would
 /// scroll. Only what scrolls (the page, `overflow: auto` boxes): text
@@ -903,6 +906,8 @@ const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document
     for (let i = 0; i < kids.length && i < 3000; i++) { const e = kids[i]; \
       if (e.scrollHeight - e.clientHeight <= eh || e.matches('input, textarea, select')) continue; \
       const o = getComputedStyle(e).overflowY; if (o === 'auto' || o === 'scroll') eh = e.scrollHeight - e.clientHeight; } \
+    const scrolled = []; for (const e of [d, b, ...kids]) if (e.scrollTop || e.scrollLeft) scrolled.push([e, e.scrollLeft, e.scrollTop]); \
+    for (const [e] of scrolled) e.scrollTo(0, 0); \
     const saved = d.getAttribute('style'); \
     d.style.setProperty('width', 'max-content', 'important'); \
     d.style.setProperty('height', '0', 'important'); d.style.setProperty('min-height', '0', 'important'); \
@@ -915,6 +920,7 @@ const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document
       w = Math.max(w, r.right); h = Math.max(h, r.bottom); } \
     w += parseFloat(cs.marginRight) || 0; h += parseFloat(cs.marginBottom) || 0; \
     if (saved === null) d.removeAttribute('style'); else d.setAttribute('style', saved); \
+    for (const [e, x, y] of scrolled) e.scrollTo(x, y); \
     return Math.ceil(w) + 'x' + Math.ceil(h) + 'x' + (eh > 1 ? eh : 0); })()";
 
 fn show_popup(button: &gtk::Widget, url: &str) {
