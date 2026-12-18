@@ -54,10 +54,10 @@ pub fn keep_up() {
     }
     match std::fs::read_to_string(&path) {
         Ok(old) if old == desktop_entry(&image) => {}
-        Ok(old) if old.contains(MARK) => install(&image),
+        Ok(old) if old.contains(MARK) && lasting(&image) => install(&image),
         // the user's own
         Ok(_) => {}
-        Err(_) if is_default(&mimeapps) => install(&image),
+        Err(_) if is_default(&mimeapps) && lasting(&image) => install(&image),
         Err(_) => {}
     }
 }
@@ -69,7 +69,9 @@ pub fn desktop_id() -> String {
     let own = format!("{}.desktop", crate::APP_ID);
     let Some(image) = image() else { return own };
     integrated(&image).unwrap_or_else(|| {
-        install(&image);
+        if lasting(&image) {
+            install(&image);
+        }
         own
     })
 }
@@ -103,24 +105,39 @@ fn integrated(image: &Path) -> Option<String> {
 
 fn integrated_in(dir: &Path, image: &Path) -> Option<String> {
     let image = image.to_string_lossy();
-    let mut found: Vec<String> = std::fs::read_dir(dir)
+    let own = format!("{}.desktop", crate::APP_ID);
+    // (exact: starts this very path, name)
+    let mut found: Vec<(bool, String)> = std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().into_owned();
-            if !name.ends_with(".desktop") || name == format!("{}.desktop", crate::APP_ID) {
+            if !name.ends_with(".desktop") || name == own {
                 return None;
             }
             let file = glib::KeyFile::new();
             file.load_from_file(e.path(), glib::KeyFileFlags::NONE).ok()?;
-            let exec = file.string("Desktop Entry", "Exec").ok()?;
-            let argv = glib::shell_parse_argv(exec.as_str()).ok()?;
+            let get = |k: &str| file.string("Desktop Entry", k).map(|v| v.to_string()).unwrap_or_default();
+            let argv = glib::shell_parse_argv(get("Exec")).ok()?;
             let program = argv.first()?.to_string_lossy().replace("%%", "%");
-            (program == image).then_some(name)
+            if program == image {
+                return Some((true, name));
+            }
+            // AppImageLauncher's entry for a Surf AppImage: it may start Surf
+            // through its own file system, so APPIMAGE is not that path
+            let launcher = file.has_key("Desktop Entry", "X-AppImageLauncher-Version").unwrap_or(false);
+            let surf = get("StartupWMClass") == crate::APP_ID || get("Icon").ends_with(crate::APP_ID);
+            (launcher && surf && Path::new(&program).is_file()).then_some((false, name))
         })
         .collect();
-    found.sort();
-    found.into_iter().next()
+    found.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+    found.into_iter().next().map(|(_, name)| name)
+}
+
+/// A path that lasts: not AppImageLauncher's file system, which shows
+/// running AppImages under /run/user/<uid>/appimagelauncherfs.
+fn lasting(image: &Path) -> bool {
+    !image.to_string_lossy().contains("/appimagelauncherfs/")
 }
 
 fn install(image: &Path) {
@@ -226,6 +243,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(integrated_in(&dir, image).as_deref(), Some("appimagekit_abc-Surf.desktop"));
+        // started through AppImageLauncher's file system: its marker and Surf's icon
+        std::fs::remove_file(dir.join("appimagekit_abc-Surf.desktop")).unwrap();
+        let real = dir.join("Surf-x86_64_abc.AppImage");
+        std::fs::write(&real, "").unwrap();
+        std::fs::write(
+            dir.join("appimagekit_def-Surf.desktop"),
+            format!(
+                "[Desktop Entry]\nName=Surf\nExec={} %U\nIcon=appimagekit_def_com.splashos.Surf\nX-AppImageLauncher-Version=2.2.0\n",
+                real.display()
+            ),
+        )
+        .unwrap();
+        let fs = Path::new("/run/user/1000/appimagelauncherfs/0001.AppImage");
+        assert_eq!(integrated_in(&dir, fs).as_deref(), Some("appimagekit_def-Surf.desktop"));
+        assert!(!lasting(fs));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
