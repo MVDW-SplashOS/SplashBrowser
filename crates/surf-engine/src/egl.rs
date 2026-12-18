@@ -159,7 +159,15 @@ impl Blitter {
 
     /// Copies `frame` into a buffer we own and wraps it as a GdkTexture.
     /// Returns None when all our buffers are still on screen (frame dropped).
-    pub fn copy(&mut self, display: &gdk::Display, frame: &InFrame) -> Result<Option<(gdk::Texture, usize)>, String> {
+    /// With `check`, also whether the frame came out empty: a row across
+    /// its middle with nothing in it, not even alpha (pages are opaque, so
+    /// that is a buffer the GPU process never drew into).
+    pub fn copy(
+        &mut self,
+        display: &gdk::Display,
+        frame: &InFrame,
+        check: bool,
+    ) -> Result<Option<(gdk::Texture, usize, bool)>, String> {
         self.ctx.make_current();
         self.collect(frame.width, frame.height);
         let Some(index) = self.free_target(frame.width, frame.height)? else {
@@ -206,7 +214,22 @@ impl Blitter {
                     gl.flush()
                 }
                 match gl.get_error() {
-                    glow::NO_ERROR => Ok(()),
+                    glow::NO_ERROR if check => {
+                        let width = w.clamp(1, 512);
+                        let mut row = vec![0u8; width as usize * 4];
+                        gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.draw_fbo));
+                        gl.read_pixels(
+                            0,
+                            h / 2,
+                            width,
+                            1,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelPackData::Slice(Some(&mut row)),
+                        );
+                        Ok(row.iter().all(|b| *b == 0))
+                    }
+                    glow::NO_ERROR => Ok(false),
                     e => Err(format!("GL error {e:#x}")),
                 }
             };
@@ -217,8 +240,8 @@ impl Blitter {
             result
         };
         let _ = self.egl.destroy_image(self.dpy, src_image);
-        result?;
-        self.wrap(display, index).map(|t| Some((t, index)))
+        let empty = result?;
+        self.wrap(display, index).map(|t| Some((t, index, empty)))
     }
 
     fn import(&self, frame: &InFrame) -> Result<egl::Image, String> {

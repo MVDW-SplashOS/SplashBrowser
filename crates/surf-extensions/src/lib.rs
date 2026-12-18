@@ -301,6 +301,9 @@ impl Staged {
     }
 }
 
+/// Why an extension could not be added: the Web Store does not have it.
+pub const NOT_IN_STORE: &str = "It is not in the Chrome Web Store, or not any more.";
+
 /// Downloads `id` from the Chrome Web Store, verifies it and unpacks it
 /// next to where it will be installed (`<root>/<id>/new`). Works off the
 /// main thread: it only touches that folder.
@@ -309,6 +312,10 @@ pub fn stage(root: &Path, id: &str, fetch: Fetch) -> Result<Staged, String> {
         return Err(format!("“{id}” is not an extension id"));
     }
     let bytes = fetch(&download_url(id))?;
+    if bytes.is_empty() {
+        // the store's answer for what it does not (or no longer) offer
+        return Err(NOT_IN_STORE.into());
+    }
     let crx = crx::Crx::parse(bytes, Some(id))?;
     let dir = root.join(id).join("new");
     let _ = std::fs::remove_dir_all(&dir);

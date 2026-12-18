@@ -20,8 +20,28 @@ tabs playing sound (click it to mute), video fullscreen, the mouse's
 back/forward buttons, middle click for a background tab, private
 windows (`Ctrl+Shift+N`), Tor windows (`Alt+Shift+N`, below), copy and paste with the desktop clipboard, a
 right-click menu, tab groups (right-click a tab; click a group's chip to
-collapse it), and Chrome extensions from the Chrome Web Store. No history
-yet.
+collapse it), and Chrome extensions from the Chrome Web Store.
+
+### Importing from another browser
+
+On the first start, Surf welcomes you and offers to bring over what you had
+in another browser. The main menu's Import Browser Data… does the same at
+any time. It finds the profiles of Firefox and LibreWolf, and of Chrome,
+Chromium, Brave, Vivaldi, Edge and Opera (including their Flatpak and Snap
+installs), and imports:
+
+- bookmarks: the bookmarks toolbar goes to Surf's bar, and every other
+  folder becomes a bar folder (Surf's folders are one level deep, so
+  nested folders join their top folder); ones Surf already has are skipped;
+- history: the last year's visits (up to 100,000), which also fill the new
+  tab page's most visited sites;
+- extensions (Chrome-family browsers only): the ones installed from the
+  Chrome Web Store are added from the store again, with the usual dialog
+  for each. Ones the store no longer has are skipped.
+
+The other browser's files are only read, from copies, so that browser may
+keep running. Outside SplashOS, the last page offers to make Surf the
+default browser.
 
 ### Extensions
 
@@ -424,16 +444,24 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 | `SURF_OZONE` | Chromium's Ozone platform, default `wayland` |
 | `SURF_CEF_FLAGS` | extra Chromium switches, space-separated |
 | `SURF_NO_SANDBOX` | disable Chromium's sandbox (debugging only) |
-| `SURF_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL |
+| `SURF_FRAMES=cpu` / `dmabuf` | CPU frames instead of dmabuf / dmabuf even with software GL or after GPU frames failed |
+| `SURF_NO_WELCOME` | no welcome and import dialog on the first start |
+| `SURF_TEST_NO_FRAMES` | drop frames while GPU frames are tried (tests the fallback) |
 | `RUST_LOG` | logging, e.g. `surf_ui=debug`; everything on stderr is also kept in `$XDG_STATE_HOME/surf-browser/surf-browser.log` (the run before as `.old`) |
 
 `surf-browser --selftest-dmabuf` checks the GPU frame path without CEF.
 
 ## Known gaps
 
-- dmabuf frames from CEF are unverified on a real GPU. With software GL
-  (llvmpipe, e.g. a VM's virtio GPU without 3D) pages came out black on that
-  path, so CPU frames are used there automatically. Test on real hardware.
+- dmabuf frames from CEF are unverified on most real GPUs. With software GL
+  (llvmpipe, e.g. a VM's virtio GPU without 3D), CPU frames are used from the
+  start. On a GPU whose pages come out empty, no frames arrive, or frames
+  fail to copy, Surf switches to CPU frames for new pages, shows a banner
+  to restart for the open ones, and remembers that GPU (the renderer
+  name in `$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; delete it to
+  try again).
+- Importing brings bookmarks, history and extensions; not passwords,
+  cookies or open tabs.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
   The SplashOS CEF build (`engine/patches/splash`) makes up for that (see

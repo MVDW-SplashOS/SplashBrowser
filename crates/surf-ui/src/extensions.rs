@@ -137,6 +137,12 @@ fn error_dialog(parent: &gtk::Widget, heading: &str, body: &str) {
 /// Downloads `id` from the Chrome Web Store, shows what it may do, and
 /// installs it when the user agrees. `done(true)` once installed.
 pub fn install(parent: &gtk::Widget, id: &str, name: &str, done: impl FnOnce(bool) + 'static) {
+    install_with(parent, id, name, false, done)
+}
+
+/// As `install`; with `skip_missing`, one the Web Store does not have is
+/// passed over without a word (an import brings ones that were removed).
+pub fn install_with(parent: &gtk::Widget, id: &str, name: &str, skip_missing: bool, done: impl FnOnce(bool) + 'static) {
     let label = if name.is_empty() { "the extension".to_string() } else { format!("“{name}”") };
     let waiting = adw::AlertDialog::builder()
         .heading(format!("Getting {label}…"))
@@ -165,6 +171,10 @@ pub fn install(parent: &gtk::Widget, id: &str, name: &str, done: impl FnOnce(boo
         let staged = match staged {
             Ok(s) => s,
             Err(e) => {
+                if skip_missing && e == surf_extensions::NOT_IN_STORE {
+                    log::info!("{label} is not in the Web Store: skipped");
+                    return done(false);
+                }
                 error_dialog(&parent, &format!("Could not add {label}"), &e);
                 return done(false);
             }

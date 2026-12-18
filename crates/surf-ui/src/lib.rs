@@ -14,6 +14,7 @@ pub mod extensions;
 mod favicons;
 pub mod file_chooser;
 pub mod history;
+pub mod import;
 mod new_tab_page;
 mod omnibox;
 pub mod prefs;

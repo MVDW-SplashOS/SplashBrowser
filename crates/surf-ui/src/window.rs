@@ -242,6 +242,7 @@ impl BrowserWindow {
         let rest = gio::Menu::new();
         if !private {
             rest.append(Some("Extensions"), Some("win.extensions"));
+            rest.append(Some("Import Browser Data…"), Some("win.import"));
         }
         rest.append(Some("Settings"), Some("win.settings"));
         rest.append(Some("About Surf"), Some("app.about"));
@@ -788,6 +789,12 @@ impl Inner {
             let buttons = extensions::toolbar(open_tab, manage.clone());
             buttons.insert_before(&self.nav, Some(&self.menu_button));
             ui::action(app, w, "win", "extensions", &[], move || manage());
+            let window = self.window.downgrade();
+            ui::action(app, w, "win", "import", &[], move || {
+                if let Some(window) = window.upgrade() {
+                    crate::import::show(window.upcast_ref(), false);
+                }
+            });
         }
         let banner = adw::Banner::builder()
             .title("Restart the browser to finish changing extensions")
@@ -800,6 +807,19 @@ impl Inner {
             #[weak]
             banner,
             move || banner.set_revealed(true)
+        ));
+        // the graphics card could not draw pages for us: CPU frames, for the
+        // pages open now after a restart
+        let gpu = adw::Banner::builder()
+            .title("Pages could not be shown with the graphics card. Restart Surf to show them another way")
+            .button_label("Restart")
+            .action_name(extensions::RESTART_ACTION)
+            .build();
+        self.toolbar.add_top_bar(&gpu);
+        surf_engine::connect_gpu_frames_failed(glib::clone!(
+            #[weak]
+            gpu,
+            move || gpu.set_revealed(true)
         ));
         let widevine = adw::Banner::builder()
             .title("Protected video is ready to play after a restart")

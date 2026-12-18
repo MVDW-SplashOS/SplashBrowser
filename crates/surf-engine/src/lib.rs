@@ -72,4 +72,4 @@ pub use tor::{
     Circuit, Relay, TorStatus, connect_tor_status, disconnect_tor_status, site_circuit as tor_site_circuit,
     start as retry_tor, tor_status,
 };
-pub use webview::WebView;
+pub use webview::{WebView, connect_gpu_frames_failed};

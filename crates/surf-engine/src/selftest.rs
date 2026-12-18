@@ -121,8 +121,8 @@ pub fn run() -> ExitCode {
     // Several frames: buffer reuse and the busy/release bookkeeping.
     let mut textures = Vec::new();
     for round in 0..6 {
-        match blitter.copy(&display, &frame) {
-            Ok(Some((texture, index))) => {
+        match blitter.copy(&display, &frame, false) {
+            Ok(Some((texture, index, _))) => {
                 if round == 0 {
                     let (fourcc, modifier, n) = blitter.target_info(index);
                     let f = fourcc.to_le_bytes();

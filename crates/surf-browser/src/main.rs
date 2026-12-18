@@ -238,6 +238,10 @@ fn main() -> ExitCode {
     app.connect_activate(move |app| {
         let uris = std::mem::take(&mut *initial.borrow_mut());
         open_window(app, &p, if uris.is_empty() { vec![p.start_page()] } else { uris }, Session::Normal);
+        // a new profile: the welcome, with importing from another browser
+        if let Some(window) = BROWSER_WINDOWS.with_borrow(|ws| ws.last().map(|b| b.window.clone())) {
+            surf_ui::import::first_start(window.upcast_ref());
+        }
     });
     let p = prefs.clone();
     app.connect_open(move |app, files, _| {

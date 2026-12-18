@@ -40,7 +40,11 @@ for f in "$cef"/*; do
     esac
 done
 
-# the libraries, by name, that stay the system's
+# the libraries, by name, that stay the system's. Besides the excludelist:
+# what the system's graphics drivers (loaded into Chromium's GPU process and
+# GTK) are built against. The AppImage needs a glibc at least as new as the
+# build machine's, so the system's copies are at least as new as ours; ours
+# would stop a newer driver from loading (no GPU buffers, black pages).
 skip=$work/skip
 grep -v '^#' "$here/excludelist" | sed 's/[[:space:]]*#.*//; /^$/d' > "$skip"
 cat >> "$skip" << 'EOF2'
@@ -48,6 +52,17 @@ libgdk_pixbuf-2.0.so.0
 libsystemd.so.0
 libudev.so.1
 libvulkan.so.1
+libstdc++.so.6
+libgcc_s.so.1
+libwayland-client.so.0
+libwayland-cursor.so.0
+libwayland-egl.so.1
+libwayland-server.so.0
+libexpat.so.1
+libz.so.1
+libzstd.so.1
+libdbus-1.so.3
+libxkbcommon.so.0
 EOF2
 for f in "$lib/surf-browser" "$lib/libcef.so"; do
     ldd "$f" | awk '/=> \// {print $1, $3}'

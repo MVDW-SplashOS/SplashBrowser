@@ -240,6 +240,47 @@ impl History {
         best.map(|(_, c)| format!("{typed}{}", &c[typed.len()..]))
     }
 
+    /// Adds another browser's visits (url, title, unix time); a visit that is
+    /// already here (same page, same second) is not added twice. Returns
+    /// the number of pages it has visits for.
+    pub fn import(&self, visits: &[(String, String, i64)]) -> usize {
+        let db = &self.0.db;
+        let run = || -> rusqlite::Result<usize> {
+            let tx = db.unchecked_transaction()?;
+            let mut pages = std::collections::HashSet::new();
+            {
+                let mut page = tx.prepare(
+                    "INSERT INTO pages (url, title) VALUES (?1, ?2)
+                     ON CONFLICT (url) DO UPDATE SET title = CASE WHEN title = '' THEN ?2 ELSE title END",
+                )?;
+                let mut visit = tx.prepare(
+                    "INSERT INTO visits (page, time) SELECT id, ?2 FROM pages p WHERE url = ?1
+                     AND NOT EXISTS (SELECT 1 FROM visits v WHERE v.page = p.id AND v.time = ?2)",
+                )?;
+                for (url, title, time) in visits {
+                    if !worth_keeping(url) {
+                        continue;
+                    }
+                    page.execute(params![url, title])?;
+                    visit.execute(params![url, time])?;
+                    pages.insert(url.as_str());
+                }
+            }
+            tx.execute(
+                "DELETE FROM pages WHERE id NOT IN
+                   (SELECT page FROM visits GROUP BY page ORDER BY MAX(time) DESC LIMIT ?1)",
+                [LIMIT as i64],
+            )?;
+            let n = pages.len();
+            tx.commit()?;
+            Ok(n)
+        };
+        let n = db::check("import history", run()).unwrap_or(0);
+        *self.0.entries.borrow_mut() = load(db);
+        self.changed();
+        n
+    }
+
     /// Tells the listeners to look again (history itself unchanged).
     pub fn touch(&self) {
         let listeners: Vec<_> = self.0.listeners.borrow().clone();

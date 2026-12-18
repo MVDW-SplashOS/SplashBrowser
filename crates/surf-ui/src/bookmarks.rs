@@ -201,6 +201,36 @@ impl Bookmarks {
         self.changed();
     }
 
+    /// Adds another browser's bookmarks (title, url, folder; "" is the bar)
+    /// that are not here yet, after the ones here; their folders are made
+    /// or joined. The bar shows when some went on it. Returns how many.
+    pub fn import(&self, bookmarks: &[(String, String, String)]) -> usize {
+        let mut added = 0;
+        let mut on_bar = false;
+        {
+            let mut items = self.0.items.borrow_mut();
+            let mut folders = self.0.folders.borrow_mut();
+            for (title, url, folder) in bookmarks {
+                if items.iter().any(|b| &b.url == url) {
+                    continue;
+                }
+                if !folder.is_empty() && !folders.contains(folder) {
+                    folders.push(folder.clone());
+                }
+                on_bar |= folder.is_empty();
+                items.push(Bookmark { title: title.clone(), url: url.clone(), folder: folder.clone() });
+                added += 1;
+            }
+        }
+        if on_bar {
+            self.0.bar.set(true);
+        }
+        if added > 0 {
+            self.changed();
+        }
+        added
+    }
+
     pub fn remove(&self, url: &str) {
         self.0.items.borrow_mut().retain(|b| b.url != url);
         self.changed();

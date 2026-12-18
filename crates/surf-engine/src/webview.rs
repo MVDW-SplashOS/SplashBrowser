@@ -10,6 +10,7 @@
 //! update the widget directly through the crate-private methods below.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -41,6 +42,63 @@ pub(crate) enum FrameMode {
 
 /// Least and greatest (width, height).
 type SizeRange = ((i32, i32), (i32, i32));
+
+/// First frames of a page checked for emptiness; all empty is a failure.
+const EMPTY_CHECKS: u32 = 12;
+/// GPU frames that fail in a row before giving up on them.
+const FAILED_FRAMES: u32 = 5;
+const NO_FRAMES_SECONDS: u32 = 4;
+
+/// GPU frames did not work in this process: new pages draw with CPU frames.
+static GPU_FRAMES_FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The GL renderer GPU frames are tried with (for the marker).
+static FAILED_RENDERER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+use std::sync::atomic::Ordering;
+
+thread_local! {
+    static FAILED_LISTENERS: RefCell<Vec<Rc<dyn Fn()>>> = RefCell::default();
+}
+
+/// `f` runs once GPU frames have failed: pages open now draw with CPU
+/// frames only after a restart.
+pub fn connect_gpu_frames_failed(f: impl Fn() + 'static) {
+    FAILED_LISTENERS.with_borrow_mut(|l| l.push(Rc::new(f)));
+}
+
+/// Kept in the cache with the renderer it failed on: the next start uses CPU
+/// frames from the beginning (a new driver or GPU tries again).
+fn marker() -> std::path::PathBuf {
+    glib::user_cache_dir().join("surf-browser").join("gpu-frames-failed")
+}
+
+/// SURF_TEST_NO_FRAMES: frames are dropped while GPU frames are tried, as
+/// with a GPU process that cannot draw for us (tests of the fallback).
+fn no_frames_test() -> bool {
+    std::env::var_os("SURF_TEST_NO_FRAMES").is_some() && !GPU_FRAMES_FAILED.load(Ordering::Relaxed)
+}
+
+fn failed_before(renderer: &str) -> bool {
+    std::fs::read_to_string(marker()).is_ok_and(|r| r.trim() == renderer.trim())
+}
+
+fn gpu_frames_failed(reason: &str) {
+    if GPU_FRAMES_FAILED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    let renderer = FAILED_RENDERER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    log::warn!("GPU frames do not work with {renderer} ({reason}): CPU frames from now on");
+    let path = marker();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Err(e) = std::fs::write(&path, &renderer) {
+        log::warn!("cannot write {}: {e}", path.display());
+    }
+    let listeners: Vec<_> = FAILED_LISTENERS.with_borrow(|l| l.clone());
+    for f in listeners {
+        f();
+    }
+}
 
 mod imp {
     use super::*;
@@ -137,6 +195,10 @@ mod imp {
         pub(super) planes: RefCell<Vec<InPlane>>,
         pub(super) cpu_stats: RefCell<Stats>,
         pub(super) dmabuf_stats: RefCell<Stats>,
+        /// GPU frames checked for emptiness, found empty, failed in a row.
+        pub(super) frame_checks: Cell<u32>,
+        pub(super) empty_frames: Cell<u32>,
+        pub(super) frame_errors: Cell<u32>,
     }
 
     #[glib::object_subclass]
@@ -1019,6 +1081,9 @@ impl WebView {
     }
 
     pub(crate) fn on_cpu_frame(&self, popup: bool, pixels: &[u8], width: i32, height: i32) {
+        if no_frames_test() {
+            return;
+        }
         let start = Instant::now();
         let texture = frames::cpu_texture(pixels, width, height);
         self.show_texture(popup, &texture);
@@ -1026,6 +1091,9 @@ impl WebView {
     }
 
     pub(crate) fn on_dmabuf_frame(&self, popup: bool, info: &cef::AcceleratedPaintInfo) {
+        if no_frames_test() {
+            return;
+        }
         let imp = self.imp();
         let start = Instant::now();
         let mut planes = imp.planes.borrow_mut();
@@ -1033,15 +1101,35 @@ impl WebView {
         if imp.dmabuf_stats.borrow().total == 0 {
             log::info!("first dmabuf frame from CEF: {frame:?}");
         }
-        let mut blitter = imp.blitter.borrow_mut();
-        let Some(blitter) = blitter.as_mut() else { return };
-        match blitter.copy(&WidgetExt::display(self), &frame) {
-            Ok(Some((texture, _))) => {
+        // the first frames of a page are checked: a GPU process that hands
+        // over buffers it never drew into gives black pages
+        let check = !popup && imp.frame_checks.get() < EMPTY_CHECKS;
+        let result = {
+            let mut blitter = imp.blitter.borrow_mut();
+            let Some(blitter) = blitter.as_mut() else { return };
+            blitter.copy(&WidgetExt::display(self), &frame, check)
+        };
+        match result {
+            Ok(Some((texture, _, empty))) => {
+                imp.frame_errors.set(0);
                 self.show_texture(popup, &texture);
                 imp.dmabuf_stats.borrow_mut().frame(start.elapsed());
+                if check {
+                    imp.frame_checks.set(imp.frame_checks.get() + 1);
+                    imp.empty_frames.set(imp.empty_frames.get() + u32::from(empty));
+                    if imp.frame_checks.get() == EMPTY_CHECKS && imp.empty_frames.get() == EMPTY_CHECKS {
+                        gpu_frames_failed(&format!("{EMPTY_CHECKS} empty frames ({frame:?})"));
+                    }
+                }
             }
             Ok(None) => imp.dmabuf_stats.borrow_mut().dropped(),
-            Err(e) => log::warn!("dmabuf frame failed: {e}"),
+            Err(e) => {
+                log::warn!("dmabuf frame failed: {e}");
+                imp.frame_errors.set(imp.frame_errors.get() + 1);
+                if imp.frame_errors.get() == FAILED_FRAMES {
+                    gpu_frames_failed(&e);
+                }
+            }
         }
     }
 
@@ -1054,11 +1142,16 @@ impl WebView {
     fn choose_frame_mode(&self) {
         let imp = self.imp();
         let forced = std::env::var("SURF_FRAMES").unwrap_or_default();
-        if forced == "cpu" {
+        if forced == "cpu" || (forced != "dmabuf" && GPU_FRAMES_FAILED.load(Ordering::Relaxed)) {
             imp.mode.set(FrameMode::Cpu);
             return;
         }
         match Blitter::new(&WidgetExt::display(self)) {
+            Ok(blitter) if forced != "dmabuf" && failed_before(&blitter.renderer) => {
+                log::info!("GPU frames failed with {} before: using CPU frames", blitter.renderer);
+                GPU_FRAMES_FAILED.store(true, Ordering::Relaxed);
+                imp.mode.set(FrameMode::Cpu);
+            }
             Ok(blitter) if forced != "dmabuf" && software_gl(&blitter.renderer) => {
                 // A GPU without 3D (virtio without virgl, no driver): CEF's
                 // GPU process renders in software into buffers that reach us
@@ -1067,9 +1160,31 @@ impl WebView {
                 imp.mode.set(FrameMode::Cpu);
             }
             Ok(blitter) => {
-                log::debug!("GL renderer for frame copies: {}", blitter.renderer);
+                log::info!("GPU frames ({})", blitter.renderer);
+                *FAILED_RENDERER.lock().unwrap_or_else(|e| e.into_inner()) = blitter.renderer.clone();
                 imp.mode.set(FrameMode::Dmabuf);
                 *imp.blitter.borrow_mut() = Some(blitter);
+                // no frames at all from a page on screen: the GPU process
+                // cannot draw for us
+                // (counted from when the page exists and is on screen)
+                let weak = self.downgrade();
+                let waited = Cell::new(0u32);
+                glib::timeout_add_seconds_local(1, move || {
+                    let Some(view) = weak.upgrade() else { return glib::ControlFlow::Break };
+                    let imp = view.imp();
+                    if imp.dmabuf_stats.borrow().total > 0 || imp.cpu_stats.borrow().total > 0 {
+                        return glib::ControlFlow::Break;
+                    }
+                    if !view.is_mapped() || view.host().is_none() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    waited.set(waited.get() + 1);
+                    if waited.get() < NO_FRAMES_SECONDS {
+                        return glib::ControlFlow::Continue;
+                    }
+                    gpu_frames_failed(&format!("no frames in {NO_FRAMES_SECONDS} s"));
+                    glib::ControlFlow::Break
+                });
             }
             Err(e) => {
                 log::info!("dmabuf frames unavailable ({e}), using CPU frames");
