@@ -1394,6 +1394,12 @@ impl Inner {
                     // the card says what AdwTab's tooltip would
                     tab.set_has_tooltip(false);
                     let view = this.tab_for_page(&page);
+                    // an empty tab has nothing to show
+                    let uri = view.as_ref().map(|v| v.uri().to_string()).unwrap_or_default();
+                    if uri.is_empty() || uri == "about:blank" {
+                        c.hide();
+                        return;
+                    }
                     c.hover(&this.tab_bar, &tab, &page, view.as_ref());
                 }
                 None => c.hide(),
