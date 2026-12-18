@@ -22,7 +22,7 @@ cef = "=158.1.1"
 gtk = { package = "gtk4", version = "0.9.7", features = ["v4_16"] }
 adw = { package = "libadwaita", version = "0.7.2", features = ["v1_6"] }
 # Without the default `single-thread` feature the engine is Send + Sync.
-adblock = { version = "=0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "resource-assembler"] }
+adblock = { version = "=0.13.7", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling", "resource-assembler", "css-validation"] }
 khronos-egl = { version = "6", features = ["dynamic"] }
 glow = "0.16"
 libc = "0.2"

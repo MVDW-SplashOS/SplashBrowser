@@ -368,6 +368,17 @@ the background, into the user's folder:
 The user's own rules (Settings > Apps > Browser > Custom Rules, uBO /
 Adblock Plus syntax) are used with the lists, as an untrusted list named
 `custom`; changing them rebuilds the filters in the background.
+Every line is a rule: a bare address such as `https://www.youtube.com`
+blocks everything whose address contains it, the site's own scripts too.
+
+Cosmetic rules may use actions and procedural operators, as in uBO:
+`:style(…)`, `:remove()`, `:remove-attr(…)`, `:remove-class(…)`,
+`:has-text(…)`, `:upward(…)`, `:matches-attr(…)`, `:matches-css(…)`,
+`:matches-path(…)`, `:min-text-length(…)` and `:xpath(…)`. A plain
+selector with `:style` goes in the page's style sheet before it paints; the
+rest is applied in the page (`cosmetic.js`) and again when it changes.
+`cargo run -p surf-adblock --example check_rules -- LIST URL [REQUEST TYPE]…`
+shows what the engine makes of a list for a page.
 
 New filters apply at once, to open tabs too (the renderers get them in a
 message). A download that fails, or isn't what it should be, leaves the old
@@ -510,8 +521,10 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
 - DevTools has Elements, Console and Network, not Chrome's Sources
   (debugger), Performance, Memory or Application panels; styles are shown,
   not edited.
-- Content blocking: no procedural cosmetic filters, and uBO's isolated-world
-  scriptlets run in the page's world (see `spikes/adblock`).
+- Content blocking: uBO's isolated-world scriptlets run in the page's world
+  (see `spikes/adblock`); procedural filters work in the page itself, so
+  `:remove-attr` and the like are applied just after the page changes, not
+  before.
 
 ## License
 

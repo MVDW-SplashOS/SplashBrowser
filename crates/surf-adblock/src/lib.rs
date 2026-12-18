@@ -272,6 +272,9 @@ fn cache_key(lists: &[List], resources: &[Resource]) -> u64 {
     eat(env!("CARGO_PKG_VERSION").as_bytes());
     // the adblock crate's version is pinned (=x.y.z) in the workspace
     eat(ADBLOCK_PIN.as_bytes());
+    // and its features: with css-validation, procedural filters (`:has-text`,
+    // `:upward`…) are parsed as such, so engines built without it are stale
+    eat(b"css-validation");
     for l in lists {
         eat(l.name.as_bytes());
         eat(&[u8::from(l.trusted)]);
@@ -334,6 +337,9 @@ pub struct PageResources {
     /// JSON array of hide selectors (the bootstrap's `selectors` argument).
     pub selectors_json: String,
     pub selector_count: usize,
+    /// JSON array of procedural filters and filters with an action (the
+    /// bootstrap's `procedural` argument).
+    pub procedural_json: String,
     /// Pass to [`Cosmetic::generic`] for this page.
     pub exceptions: HashSet<String>,
     /// False when `$generichide` applies: skip generic class/id lookups.
@@ -354,6 +360,14 @@ impl Cosmetic {
         Ok(Self { engine })
     }
 
+    /// The page's procedural filters and filters with an action (`:style`,
+    /// `:remove-attr`, `:has-text`…), as the engine's JSON.
+    pub fn procedural(&self, url: &str) -> Vec<String> {
+        let mut out: Vec<String> = self.engine.url_cosmetic_resources(url).procedural_actions.into_iter().collect();
+        out.sort();
+        out
+    }
+
     pub fn page(&self, url: &str) -> PageResources {
         let res = self.engine.url_cosmetic_resources(url);
         let script = if res.injected_script.is_empty() {
@@ -364,10 +378,14 @@ impl Cosmetic {
             format!("(function() {{ const scriptletGlobals = {{}};\n{}\n}})();", res.injected_script)
         };
         let selectors: Vec<&String> = res.hide_selectors.iter().collect();
+        // each is JSON already: an array of them
+        let procedural_json =
+            format!("[{}]", res.procedural_actions.iter().map(String::as_str).collect::<Vec<_>>().join(","));
         PageResources {
             script,
             selectors_json: serde_json::to_string(&selectors).expect("selectors json"),
             selector_count: selectors.len(),
+            procedural_json,
             generic: !res.generichide,
             exceptions: res.exceptions,
         }

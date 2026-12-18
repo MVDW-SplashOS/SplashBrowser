@@ -418,7 +418,8 @@ wrap_render_process_handler! {
             let query = v8_value_create_function(Some(&"query".into()), Some(&mut handler));
             let selectors = eval(context, &page.selectors_json, "surf-selectors");
             let generic = v8_value_create_bool(page.generic as _);
-            bootstrap.execute_function(None, Some(&[query, selectors, generic]));
+            let procedural = eval(context, &page.procedural_json, "surf-procedural");
+            bootstrap.execute_function(None, Some(&[query, selectors, generic, procedural]));
         }
     }
 }
