@@ -768,10 +768,29 @@ fn extensions_menu(running: &[Extension], open_tab: Rc<dyn Fn(&str)>, manage: Rc
         );
     }
     let registry = registry();
+    // (extension, icon, its default): as their toolbar buttons, the icons
+    // the extensions set for the tab in front, each time the menu opens
+    let row_icons: Rc<RefCell<Vec<(String, gtk::Image, Option<gdk::Paintable>)>>> = Rc::default();
+    let (icons, b) = (row_icons.clone(), button.downgrade());
+    popover.connect_show(move |_| {
+        let Some(view) = b.upgrade().and_then(|b| current_tab(b.upcast_ref())) else { return };
+        for (id, image, default) in icons.borrow().iter() {
+            match action_state(id, &view).and_then(|s| s.icon) {
+                Some(texture) => image.set_paintable(Some(&texture)),
+                None => {
+                    if let Some(p) = default {
+                        image.set_paintable(Some(p));
+                    }
+                }
+            }
+        }
+    });
     for e in running {
         let row = gtk::Box::builder().spacing(4).build();
         let content = gtk::Box::builder().spacing(8).build();
-        content.append(&action_icon(e, 16));
+        let icon = action_icon(e, 16);
+        row_icons.borrow_mut().push((e.id.clone(), icon.clone(), icon.paintable()));
+        content.append(&icon);
         content.append(
             &gtk::Label::builder()
                 .label(&e.manifest.name)
