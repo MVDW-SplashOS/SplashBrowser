@@ -2,6 +2,7 @@
 //! `surf_engine::WebView` widgets.
 
 pub mod address;
+pub mod appimage;
 pub mod bookmarks;
 mod context_menu;
 mod db;

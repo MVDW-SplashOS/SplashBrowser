@@ -425,8 +425,6 @@ fn add_extensions(parent: gtk::Widget, mut list: Vec<sources::Extension>) {
     }
 }
 
-const WEB_TYPES: [&str; 4] = ["x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"];
-
 fn desktop_app() -> Option<gio::DesktopAppInfo> {
     gio::DesktopAppInfo::new(&format!("{}.desktop", crate::APP_ID))
 }
@@ -438,15 +436,17 @@ fn default_offer() -> bool {
     if crate::on_splashos() || desktop_app().is_none() {
         return false;
     }
-    let id = format!("{}.desktop", crate::APP_ID);
-    gio::AppInfo::default_for_type("x-scheme-handler/https", false).and_then(|a| a.id()).is_none_or(|d| d != id)
+    let mut ours = vec![format!("{}.desktop", crate::APP_ID)];
+    if crate::appimage::image().is_some() {
+        // AppImageLauncher's desktop file for this AppImage counts as Surf
+        ours.push(crate::appimage::desktop_id_if_any().unwrap_or_default());
+    }
+    gio::AppInfo::default_for_type("x-scheme-handler/https", false)
+        .and_then(|a| a.id())
+        .is_none_or(|d| !ours.iter().any(|o| *o == d.as_str()))
 }
 
 fn make_default() {
-    let Some(app) = desktop_app() else { return };
-    for t in WEB_TYPES {
-        if let Err(e) = app.set_as_default_for_type(t) {
-            log::warn!("cannot make Surf the default for {t}: {e}");
-        }
-    }
+    // from an AppImage: a desktop file other apps see
+    crate::appimage::set_default(&crate::appimage::desktop_id());
 }

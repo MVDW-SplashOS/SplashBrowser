@@ -56,6 +56,8 @@ fn main() -> ExitCode {
     // on SplashOS file choosers are SplashFiles', through the portal
     surf_ui::file_chooser::use_portal();
     init_logging();
+    // from an AppImage, the desktop file links from other apps need
+    surf_ui::appimage::keep_up();
 
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest-dmabuf") {

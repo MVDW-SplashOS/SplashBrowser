@@ -151,6 +151,12 @@ calls to Surf instead.
   42 and later). Chromium's sandbox needs unprivileged user namespaces there
   (it cannot carry the setuid helper); where the system forbids them (Ubuntu's
   AppArmor rules, for one) pages run without it and Surf says so on stderr.
+  Making the AppImage the default browser points the system at a desktop
+  file that starts it: AppImageLauncher's (or Gear Lever's) when there is
+  one, else Surf adds `~/.local/share/applications/com.splashos.Surf.desktop`
+  with its icon and keeps it pointing at the AppImage. The one inside the
+  image only exists while Surf runs, so other apps (and Flatpak apps'
+  links, through the portal) could not use it.
   To make one from a checkout, run `packaging/appimage/build-appimage.sh`
   with no arguments: it builds the release binary, downloads SplashOS's CEF
   (the `cef-<version>` release CI packs, once, into `~/.cache/surf-appimage`;
