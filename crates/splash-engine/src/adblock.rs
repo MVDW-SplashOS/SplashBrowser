@@ -102,15 +102,21 @@ fn request_type(rt: sys::cef_resource_type_t) -> Option<&'static str> {
 /// Called on the network thread: content blocking and the paywall bypass
 /// (paywall.rs) for one request; `None` when neither has anything to do.
 pub(crate) fn request_handler(
+    browser: Option<&Browser>,
     frame: Option<&Frame>,
     request: &Request,
     initiator: Option<&CefString>,
 ) -> Option<ResourceRequestHandler> {
-    let paywall = crate::paywall::request(frame, request, initiator);
+    // the shields of the page this request belongs to
+    let top = crate::shields::top_url(browser, request, initiator);
+    let shields = crate::shields::site_shields(&top);
+    let paywall = if shields.paywalls { crate::paywall::request(frame, request, initiator) } else { None };
     // a request the bypass cancels needs no filter check
     let action = match &paywall {
         Some(p) if p.change.cancel => None,
-        _ => decide(frame, request, initiator),
+        _ if crate::shields::blocks_consent_request(request, &top) => Some(Action::Block),
+        _ if shields.ads => decide(frame, request, initiator),
+        _ => None,
     };
     if action.is_none() && paywall.is_none() {
         return None;
@@ -339,7 +345,7 @@ wrap_render_process_handler! {
             message: Option<&mut ProcessMessage>,
         ) -> ::std::os::raw::c_int {
             if let Some(message) = message.as_deref()
-                && crate::paywall::on_renderer_message(message)
+                && (crate::paywall::on_renderer_message(message) || crate::shields::on_renderer_message(message))
             {
                 return 1;
             }
@@ -363,6 +369,7 @@ wrap_render_process_handler! {
         ) {
             let Some(info) = extra_info else { return };
             crate::paywall::on_browser_created(info);
+            crate::shields::on_browser_created(info);
             let version = info.int(Some(&KEY_VERSION.into()));
             take_cosmetic(version, || Some((binary(info, KEY_COSMETIC)?, binary(info, KEY_RESOURCES)?)));
         }
@@ -389,10 +396,15 @@ wrap_render_process_handler! {
             crate::store::on_context_created(frame, context);
             crate::media::on_context_created(frame, context);
             crate::pip::on_context_created(frame, context);
-            crate::paywall::on_context_created(browser.as_deref(), frame, context);
+            crate::shields::on_context_created(browser.as_deref(), frame, context);
+            let top = crate::shields::renderer_top_url(browser.as_deref(), frame);
+            let shields = crate::shields::renderer_shields(&top);
+            if shields.paywalls {
+                crate::paywall::on_context_created(browser.as_deref(), frame, context);
+            }
             let Some(cosmetic) = cosmetic() else { return };
             let url = CefString::from(&frame.url()).to_string();
-            if !(url.starts_with("http://") || url.starts_with("https://")) {
+            if !(url.starts_with("http://") || url.starts_with("https://")) || !shields.ads {
                 return;
             }
             let page = cosmetic.page(&url);

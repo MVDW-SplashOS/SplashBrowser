@@ -293,6 +293,9 @@ wrap_response_filter! {
 pub(crate) fn on_load_end(browser: &Browser, frame: &Frame) {
     let Some(rules) = rules() else { return };
     let url = CefString::from(&frame.url()).to_string();
+    if !crate::shields::site_shields(&url).paywalls {
+        return;
+    }
     let Some(rule) = rules.cookies_to_remove(&url) else { return };
     let Some(context) = browser.host().and_then(|h| h.request_context()) else { return };
     let Some(manager) = context.cookie_manager(None) else { return };

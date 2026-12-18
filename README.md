@@ -105,6 +105,7 @@ crates/
   splash-engine/    WebView widget + CEF runtime: the only crate that touches CEF
   splash-adblock/   content blocking (Brave's adblock-rust), no CEF
   splash-paywall/   paywall bypass: Bypass Paywalls Clean's rules in Rust, no CEF
+  splash-cookies/   cookie banners: I Still Don't Care About Cookies' rules in Rust, no CEF
   splash-extensions/ installing Chrome extensions (CRX3, Web Store), no CEF
 engine/             Chromium/CEF/ungoogled/Brave version pins, patch-stack tools
 spikes/             frozen experiments with results (render, patch-stack,
@@ -243,6 +244,41 @@ message). A download that fails, or isn't what it should be, leaves the old
 copy in place. `SPLASH_NO_LIST_UPDATES` turns this off. The package's own
 copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
 
+### Shields
+
+A shield at the end of the address bar (as in Brave) opens a menu for the
+page's site: content blocking, cookie banner blocking and the paywall
+bypass, each on or off for that site (the page loads again), "Report a
+Broken Site" and the Settings. A site's choice holds for its subdomains
+and for everything on its pages (frames, requests), and is kept in the
+database (`site_shields`); in private and Tor windows it holds until the
+browser closes. The shield is an outline while something is off. A report
+opens a new issue on this repository, filled in with the site (the whole
+address only if asked), the site's shields and the browser's version; the
+user reads and sends it, nothing is sent before that. A feature off in
+Settings is off in the menu too.
+
+### Cookie banners
+
+Cookie consent banners are hidden or clicked away with the rules of
+[I Still Don't Care About Cookies](https://github.com/OhMyGuus/I-Still-Dont-Care-About-Cookies)
+(ISDCAC, GPL-3.0; a fork of I don't care about cookies), on by default
+(Settings > Hide Cookie Banners). Its background script is Rust
+(`crates/splash-cookies`, used by the engine's `shields.rs`): consent tools'
+scripts, stylesheets and XHRs are left out by address; each page gets
+ISDCAC's common CSS (and its site's), and its click script (the site's
+handler, or the default that finds "accept"/"close" buttons) once the
+document is parsed, in frames too. The scripts are function literals in a
+function of their own, so sites whose CSP forbids `eval` get them, and the
+page's window sees none of their names.
+
+`crates/splash-cookies/isdcac/` is ISDCAC as imported (rules as JSON, the
+CSS, the click scripts, licence; the commit is in `rules.json`). To update:
+
+```sh
+python3 -I crates/splash-cookies/tools/import_isdcac.py <I-Still-Dont-Care-About-Cookies> <commit>
+```
+
 ### Paywalls
 
 News sites' paywalls are bypassed with the rules of
@@ -340,4 +376,5 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
 
 GPL-3.0-or-later. `crates/splash-paywall/bpc/` is Bypass Paywalls Clean
 (MIT, magnolia1234), with its DOMPurify (Apache-2.0 / MPL-2.0); their licence
-is in that folder.
+is in that folder. `crates/splash-cookies/isdcac/` is I Still Don't Care
+About Cookies (GPL-3.0, OhMyGuus and contributors).

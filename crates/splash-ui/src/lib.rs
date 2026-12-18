@@ -17,6 +17,7 @@ mod new_tab_page;
 mod omnibox;
 pub mod prefs;
 mod settings_dialog;
+pub mod shields;
 mod side_panel;
 mod site_info;
 mod tab_groups;

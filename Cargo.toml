@@ -16,6 +16,7 @@ splash-ui = { path = "crates/splash-ui" }
 splash-adblock = { path = "crates/splash-adblock" }
 splash-extensions = { path = "crates/splash-extensions" }
 splash-paywall = { path = "crates/splash-paywall" }
+splash-cookies = { path = "crates/splash-cookies" }
 # Must match the CEF the engine is built against (see .cargo/config.toml).
 cef = "=158.1.1"
 gtk = { package = "gtk4", version = "0.9.7", features = ["v4_16"] }

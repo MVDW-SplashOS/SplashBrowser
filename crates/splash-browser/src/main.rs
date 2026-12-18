@@ -108,6 +108,8 @@ fn main() -> ExitCode {
     splash_engine::set_content_blocking(prefs.block_ads());
     splash_engine::set_https_first(prefs.https_first());
     splash_engine::set_paywall_bypass(prefs.bypass_paywalls());
+    splash_engine::set_cookie_banner_blocking(prefs.block_cookie_banners());
+    splash_ui::shields::load();
     load_paywall_updates();
     if prefs.bypass_paywalls() {
         update_paywall_rules();
@@ -115,6 +117,7 @@ fn main() -> ExitCode {
     prefs.connect_changed(|prefs| {
         splash_engine::set_https_first(prefs.https_first());
         splash_engine::set_paywall_bypass(prefs.bypass_paywalls());
+        splash_engine::set_cookie_banner_blocking(prefs.block_cookie_banners());
         log::info!("settings changed: content blocking {}", if prefs.block_ads() { "on" } else { "off" });
         splash_engine::set_content_blocking(prefs.block_ads());
         if set_custom_filters(prefs.custom_filters()) {

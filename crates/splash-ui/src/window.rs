@@ -161,6 +161,8 @@ pub(crate) struct Inner {
     session: Session,
     /// Tor windows: shows the site's Tor circuit.
     circuit: Option<gtk::Button>,
+    /// The shield at the end of the address bar (shields.rs).
+    shield: gtk::MenuButton,
     /// The window waits for every page to close before it goes away.
     closing: Cell<bool>,
 }
@@ -198,15 +200,14 @@ impl BrowserWindow {
         nav.append(&back);
         nav.append(&forward);
         nav.append(&reload);
-        match &circuit {
-            Some(button) => {
-                let address = gtk::Box::builder().css_classes(["linked"]).hexpand(true).build();
-                address.append(button);
-                address.append(&entry);
-                nav.append(&address);
-            }
-            None => nav.append(&entry),
+        let shield = gtk::MenuButton::builder().icon_name("security-high-symbolic").tooltip_text("Shields").build();
+        let address = gtk::Box::builder().css_classes(["linked"]).hexpand(true).build();
+        if let Some(button) = &circuit {
+            address.append(button);
         }
+        address.append(&entry);
+        address.append(&shield);
+        nav.append(&address);
         let menu = gio::Menu::new();
         let windows = gio::Menu::new();
         windows.append(Some("New Window"), Some("app.new-window"));
@@ -363,6 +364,7 @@ impl BrowserWindow {
             private,
             session,
             circuit,
+            shield,
             closing: Cell::new(false),
         });
         inner.connect(app);
@@ -712,6 +714,18 @@ impl Inner {
             bar.set_state(&bookmarks::store().bar_visible().to_variant());
             this.sync_star();
         });
+        let (current, open) = (Rc::downgrade(self), Rc::downgrade(self));
+        crate::shields::attach(
+            &self.shield,
+            &self.prefs,
+            !self.private,
+            move || current.upgrade().and_then(|s| s.current()),
+            move |url| {
+                if let Some(s) = open.upgrade() {
+                    s.add_tab(url, true);
+                }
+            },
+        );
         let this = Rc::downgrade(self);
         self.entry.connect_icon_release(move |entry, pos| {
             let Some(this) = this.upgrade() else { return };
@@ -2352,6 +2366,9 @@ impl Inner {
         }
         self.sync_star();
         self.sync_padlock(&view);
+        let (icon, tip) = crate::shields::icon(&view.uri());
+        self.shield.set_icon_name(icon);
+        self.shield.set_tooltip_text(Some(tip));
         self.back.set_sensitive(view.can_go_back());
         self.forward.set_sensitive(view.can_go_forward());
         let (icon, tip) =

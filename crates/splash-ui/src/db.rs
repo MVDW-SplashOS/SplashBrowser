@@ -1,6 +1,7 @@
 //! The browser's database, `$XDG_DATA_HOME/splash-browser/browser.sqlite`
 //! (`SPLASH_DATABASE` names another file): the history (pages and their
-//! visits), the downloads list and the sites hidden from the new tab page.
+//! visits), the downloads list, the sites hidden from the new tab page and
+//! the sites with shields down.
 //! Things that are written often, grow, or are searched live here; small
 //! documents stay JSON files (bookmarks, as in Chrome; the settings, which
 //! are SplashOS Settings' format; the extension registry).
@@ -39,6 +40,13 @@ const MIGRATIONS: &[&str] = &[
         started INTEGER NOT NULL
      );
      CREATE TABLE hidden_sites (host TEXT PRIMARY KEY);",
+    // 2: the shield menu's sites with something off
+    "CREATE TABLE site_shields (
+        site TEXT PRIMARY KEY,
+        ads INTEGER NOT NULL,
+        cookie_banners INTEGER NOT NULL,
+        paywalls INTEGER NOT NULL
+     );",
 ];
 
 pub fn path() -> PathBuf {

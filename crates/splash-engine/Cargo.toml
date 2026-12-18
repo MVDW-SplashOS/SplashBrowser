@@ -16,3 +16,4 @@ serde_json.workspace = true
 log.workspace = true
 splash-adblock.workspace = true
 splash-paywall.workspace = true
+splash-cookies.workspace = true

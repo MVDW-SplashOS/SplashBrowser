@@ -238,6 +238,7 @@ fn create_browser_in(view: &WebView, uri: &str, mut context: Option<RequestConte
     let mut client = client(view);
     let mut extra_info = crate::adblock::browser_extra_info();
     crate::paywall::add_extra_info(&mut extra_info);
+    crate::shields::add_extra_info(&mut extra_info);
     if view.is_private() && context.is_none() {
         // never fall back to the user's profile (or a page without Tor)
         log::error!("cannot create the {} session", if view.is_tor() { "Tor" } else { "private" });
@@ -553,6 +554,7 @@ wrap_life_span_handler! {
                 if let Some(extra_info) = extra_info {
                     *extra_info = crate::adblock::browser_extra_info();
                     crate::paywall::add_extra_info(extra_info);
+                    crate::shields::add_extra_info(extra_info);
                 }
                 view.picture_in_picture_window(&popup, size);
                 return 0;
@@ -638,7 +640,7 @@ wrap_request_handler! {
 
         fn resource_request_handler(
             &self,
-            _browser: Option<&mut Browser>,
+            browser: Option<&mut Browser>,
             frame: Option<&mut Frame>,
             request: Option<&mut Request>,
             _is_navigation: ::std::os::raw::c_int,
@@ -646,7 +648,7 @@ wrap_request_handler! {
             request_initiator: Option<&CefString>,
             _disable_default_handling: Option<&mut ::std::os::raw::c_int>,
         ) -> Option<ResourceRequestHandler> {
-            crate::adblock::request_handler(frame.as_deref(), request?, request_initiator)
+            crate::adblock::request_handler(browser.as_deref(), frame.as_deref(), request?, request_initiator)
         }
 
         fn on_before_browse(

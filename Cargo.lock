@@ -1811,6 +1811,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "splash-cookies"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "splash-engine"
 version = "0.2.0"
 dependencies = [
@@ -1822,6 +1829,7 @@ dependencies = [
  "log",
  "serde_json",
  "splash-adblock",
+ "splash-cookies",
  "splash-paywall",
 ]
 

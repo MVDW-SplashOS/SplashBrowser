@@ -81,6 +81,13 @@
           "default": true
         },
         {
+          "key": "block-cookie-banners",
+          "type": "switch",
+          "title": "Hide Cookie Banners",
+          "subtitle": "Closes or hides cookie consent pop-ups, with the rules of I don’t care about cookies",
+          "default": true
+        },
+        {
           "key": "bypass-paywalls",
           "type": "switch",
           "title": "Bypass Paywalls",
