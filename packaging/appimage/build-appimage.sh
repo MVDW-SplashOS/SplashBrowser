@@ -79,7 +79,8 @@ trap 'rm -rf "$work"' EXIT
 app=$work/Surf.AppDir
 lib=$app/usr/lib/surf-browser
 share=$app/usr/share
-mkdir -p "$lib" "$share/applications" "$share/icons/hicolor/scalable/apps" "$share/glib-2.0/schemas"
+mkdir -p "$lib" "$share/applications" "$share/icons/hicolor/scalable/apps" "$share/icons/hicolor/256x256/apps" \
+    "$share/glib-2.0/schemas"
 
 install -m755 "$bin" "$lib/surf-browser"
 # CEF's runtime files; not chrome-sandbox: an AppImage cannot keep it setuid
@@ -135,6 +136,7 @@ cp -a /usr/share/icons/Adwaita/index.theme /usr/share/icons/Adwaita/symbolic "$s
 cp /usr/share/icons/hicolor/index.theme "$share/icons/hicolor/"
 
 install -m644 "$repo/data/com.splashos.Surf.svg" "$share/icons/hicolor/scalable/apps/"
+install -m644 "$repo/data/com.splashos.Surf.png" "$share/icons/hicolor/256x256/apps/"
 install -m644 "$repo/data/com.splashos.Surf.desktop" "$share/applications/"
 if [ -n "$adblock" ]; then
     mkdir -p "$share/surf-browser/adblock/lists"
@@ -142,9 +144,16 @@ if [ -n "$adblock" ]; then
     cp "$adblock"/lists/*.txt "$share/surf-browser/adblock/lists/"
 fi
 
-# what appimagetool and desktops look for at the top
-cp "$repo/data/com.splashos.Surf.desktop" "$repo/data/com.splashos.Surf.svg" "$app/"
-ln -s com.splashos.Surf.svg "$app/.DirIcon"
+# what appimagetool and desktops look for at the top; .DirIcon must be a
+# PNG (file managers and thumbnailers do not read SVG there)
+cp "$repo/data/com.splashos.Surf.desktop" "$repo/data/com.splashos.Surf.png" "$app/"
+ln -s com.splashos.Surf.png "$app/.DirIcon"
 install -m755 "$here/AppRun" "$app/AppRun"
 
-ARCH=x86_64 "$tool" --no-appstream "$app" "$out"
+# built next to OUTPUT and renamed over it: an AppImage that is running
+# from OUTPUT cannot be overwritten ("Text file busy"), but replaced
+part=$out.part
+rm -f "$part"
+ARCH=x86_64 "$tool" --no-appstream "$app" "$part"
+mv -f "$part" "$out"
+echo "made $out"

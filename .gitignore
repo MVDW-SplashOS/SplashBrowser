@@ -3,3 +3,4 @@
 spikes/*/target/
 __pycache__/
 /Surf-x86_64.AppImage
+/Surf-x86_64.AppImage.part
