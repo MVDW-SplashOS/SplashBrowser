@@ -997,6 +997,7 @@ fn show_popup(button: &gtk::Widget, url: &str) {
                 _ => {}
             }
             let want = (w.clamp(POPUP_MIN.0, POPUP_MAX.0), h.max(floor.get()).clamp(POPUP_MIN.1, POPUP_MAX.1));
+            log::trace!("extension popup: measured {size} at {}x{now}, floor {}", frame.width(), floor.get());
             let changed = frame.size_request() != want;
             if changed {
                 log::debug!("extension popup: page {w}x{h}, popup {}x{}", want.0, want.1);
