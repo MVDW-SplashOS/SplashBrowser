@@ -271,6 +271,17 @@ struct Summary {
 
 fn apply(flow: &Flow, found: Found, bookmarks: bool, history: bool, extensions: bool) -> Summary {
     let mut summary = Summary::default();
+    // the icons of the sites that come over
+    let mut sites = std::collections::HashSet::new();
+    if bookmarks {
+        sites.extend(found.bookmarks.iter().filter_map(|b| crate::favicons::host(&b.url)));
+    }
+    if history {
+        sites.extend(found.history.iter().filter_map(|v| crate::favicons::host(&v.url)));
+    }
+    let icons: Vec<(String, Vec<u8>)> = found.icons.into_iter().filter(|(h, _)| sites.contains(h)).collect();
+    let icons = crate::favicons::import(&icons);
+    log::info!("import: {icons} site icons");
     if bookmarks {
         let items: Vec<(String, String, String)> =
             found.bookmarks.into_iter().map(|b| (b.title, b.url, b.folder)).collect();
@@ -354,7 +365,16 @@ fn add_extensions(parent: gtk::Widget, mut list: Vec<sources::Extension>) {
     }
     let e = list.remove(0);
     let p = parent.clone();
-    extensions::install_with(&parent, &e.id, &e.name, true, move |_| add_extensions(p, list));
+    let next = move |_| add_extensions(p, list);
+    match e.from {
+        sources::Origin::Package { copy } => {
+            extensions::install_with(&parent, &e.id, &e.name, extensions::Import::From { copy }, next)
+        }
+        sources::Origin::Folder(dir) => {
+            let added = extensions::add_folder(&parent, &dir);
+            next(added)
+        }
+    }
 }
 
 const WEB_TYPES: [&str; 4] = ["x-scheme-handler/http", "x-scheme-handler/https", "text/html", "application/xhtml+xml"];

@@ -137,12 +137,40 @@ fn error_dialog(parent: &gtk::Widget, heading: &str, body: &str) {
 /// Downloads `id` from the Chrome Web Store, shows what it may do, and
 /// installs it when the user agrees. `done(true)` once installed.
 pub fn install(parent: &gtk::Widget, id: &str, name: &str, done: impl FnOnce(bool) + 'static) {
-    install_with(parent, id, name, false, done)
+    install_with(parent, id, name, Import::No, done)
 }
 
-/// As `install`; with `skip_missing`, one the Web Store does not have is
-/// passed over without a word (an import brings ones that were removed).
-pub fn install_with(parent: &gtk::Widget, id: &str, name: &str, skip_missing: bool, done: impl FnOnce(bool) + 'static) {
+/// How an extension is added.
+pub enum Import {
+    /// The user asked for it: every failure is shown.
+    No,
+    /// Brought from another browser. `copy`: that browser's installed folder
+    /// of it, added when the Web Store cannot give it (not there, or no
+    /// connection). Without one, an extension the store does not have is
+    /// passed over without a word (ones taken out of the store).
+    From { copy: Option<std::path::PathBuf> },
+}
+
+/// Adds an unpacked extension (a developer's folder; loaded from there).
+pub fn add_folder(parent: &gtk::Widget, path: &std::path::Path) -> bool {
+    match registry().add_folder(path) {
+        Ok(_) => {
+            changed();
+            true
+        }
+        Err(e) => {
+            error_dialog(parent, "Could not load the extension", &e);
+            false
+        }
+    }
+}
+
+/// As `install`, also for an import (see [`Import`]).
+pub fn install_with(parent: &gtk::Widget, id: &str, name: &str, import: Import, done: impl FnOnce(bool) + 'static) {
+    let (skip_missing, copy) = match import {
+        Import::No => (false, None),
+        Import::From { copy } => (copy.is_none(), copy),
+    };
     let label = if name.is_empty() { "the extension".to_string() } else { format!("“{name}”") };
     let waiting = adw::AlertDialog::builder()
         .heading(format!("Getting {label}…"))
@@ -157,7 +185,13 @@ pub fn install_with(parent: &gtk::Widget, id: &str, name: &str, skip_missing: bo
 
     let root = state().root.clone();
     let id = id.to_string();
-    let task = gio::spawn_blocking(move || surf_extensions::stage(&root, &id, &fetch));
+    let task = gio::spawn_blocking(move || match (surf_extensions::stage(&root, &id, &fetch), copy) {
+        (Err(e), Some(copy)) => {
+            log::info!("{id} from the Web Store: {e}; adding the other browser's copy");
+            surf_extensions::stage_folder(&root, &id, &copy)
+        }
+        (staged, _) => staged,
+    });
     let parent = parent.clone();
     glib::spawn_future_local(async move {
         let staged = task.await.unwrap_or_else(|_| Err("the download stopped".into()));
@@ -377,10 +411,7 @@ pub fn manager(parent: &gtk::Widget, open_tab: Rc<dyn Fn(&str)>) {
         chooser.select_folder(window.as_ref(), None::<&gio::Cancellable>, move |result| {
             let Ok(dir) = result else { return };
             let Some(path) = dir.path() else { return };
-            match registry().add_folder(&path) {
-                Ok(_) => changed(),
-                Err(e) => error_dialog(&p2, "Could not load the extension", &e),
-            }
+            add_folder(&p2, &path);
         });
     });
     add.add(&folder);

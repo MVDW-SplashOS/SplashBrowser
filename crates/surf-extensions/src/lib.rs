@@ -311,7 +311,9 @@ pub fn stage(root: &Path, id: &str, fetch: Fetch) -> Result<Staged, String> {
     if !crx::is_id(id) {
         return Err(format!("“{id}” is not an extension id"));
     }
-    let bytes = fetch(&download_url(id))?;
+    // 404: an id the store never had
+    let bytes =
+        fetch(&download_url(id)).map_err(|e| if e.ends_with("status code 404") { NOT_IN_STORE.into() } else { e })?;
     if bytes.is_empty() {
         // the store's answer for what it does not (or no longer) offer
         return Err(NOT_IN_STORE.into());
@@ -322,6 +324,58 @@ pub fn stage(root: &Path, id: &str, fetch: Fetch) -> Result<Staged, String> {
     crx.unpack(&dir)?;
     let manifest = Manifest::read(&dir)?;
     Ok(Staged { id: id.to_string(), manifest, dir })
+}
+
+/// Stages a copy of an extension another Chromium installed (its
+/// `Extensions/<id>/<version>` folder), for one the Web Store does not
+/// have: sideloaded packages, ungoogled-chromium's installs. Chromium wrote
+/// the package's public key into that manifest, so the id stays; without
+/// one (or another id) it is not the extension it claims to be.
+pub fn stage_folder(root: &Path, id: &str, src: &Path) -> Result<Staged, String> {
+    if !crx::is_id(id) {
+        return Err(format!("“{id}” is not an extension id"));
+    }
+    let text = std::fs::read_to_string(src.join("manifest.json")).map_err(|e| format!("manifest.json: {e}"))?;
+    let value = manifest::parse_json(&text).map_err(|e| format!("manifest.json: {e}"))?;
+    let key = value["key"].as_str().ok_or("its manifest has no key, so its id is unknown")?;
+    use base64::Engine;
+    let key = base64::engine::general_purpose::STANDARD.decode(key.trim()).map_err(|e| format!("key: {e}"))?;
+    if crx::id_from_bytes(&key) != id {
+        return Err("its key belongs to another extension".into());
+    }
+    let dir = root.join(id).join("new");
+    let _ = std::fs::remove_dir_all(&dir);
+    if let Err(e) = copy_tree(src, &dir) {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(e);
+    }
+    let manifest = Manifest::read(&dir)?;
+    if manifest.manifest_version < 2 {
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err("manifest.json has no manifest_version".into());
+    }
+    Ok(Staged { id: id.to_string(), manifest, dir })
+}
+
+/// Copies files and folders (no links; not Chromium's own `_metadata`,
+/// its hashes of the store package).
+fn copy_tree(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    for entry in std::fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if name == "_metadata" {
+            continue;
+        }
+        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let to = dst.join(&name);
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &to)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), &to).map_err(|e| format!("{}: {e}", entry.path().display()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Where the Web Store serves an extension's newest package.
@@ -443,6 +497,34 @@ mod tests {
         assert!(root.join(&id).exists()); // still loaded until the next start
         Registry::open(&root).prepare();
         assert!(!root.join(&id).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn copies_of_another_browsers_install() {
+        let root = std::env::temp_dir().join(format!("surf-ext-copy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // what Chromium leaves in Extensions/<id>/<version>: the package with
+        // its key in the manifest, and its _metadata
+        let zip = crx::tests::zip_of(&[("manifest.json", r#"{"name":"S","version":"1.2","manifest_version":3}"#)]);
+        let (package, id) = crx::tests::make_crx(&zip, false);
+        let installed = root.join("chromium").join(&id).join("1.2_0");
+        crx::Crx::parse(package, Some(&id)).unwrap().unpack(&installed).unwrap();
+        std::fs::create_dir_all(installed.join("_metadata")).unwrap();
+        std::fs::write(installed.join("_metadata/verified_contents.json"), "[]").unwrap();
+
+        let mut reg = Registry::open(&root.join("surf"));
+        let staged = stage_folder(reg.root(), &id, &installed).unwrap();
+        let ext = reg.commit(staged).unwrap();
+        assert_eq!(ext.manifest.version, "1.2");
+        assert!(ext.dir.join("manifest.json").is_file());
+        assert!(!ext.dir.join("_metadata").exists());
+        // a folder claiming another id, or without a key, is refused
+        let other = "a".repeat(32);
+        assert!(stage_folder(reg.root(), &other, &installed).is_err());
+        std::fs::write(installed.join("manifest.json"), r#"{"name":"S","version":"1.2","manifest_version":3}"#)
+            .unwrap();
+        assert!(stage_folder(reg.root(), &id, &installed).is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

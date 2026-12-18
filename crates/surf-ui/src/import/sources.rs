@@ -59,11 +59,23 @@ pub struct Visit {
     pub time: i64,
 }
 
-/// A Chrome Web Store extension of a Chromium-family profile.
+/// An extension of a Chromium-family profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Extension {
     pub id: String,
     pub name: String,
+    pub from: Origin,
+}
+
+/// Where an extension comes from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Origin {
+    /// Installed from a package: from the Web Store (fresh, signed, with
+    /// updates), else a copy of the browser's installed folder, which is how
+    /// ungoogled-chromium and sideloaded packages get it.
+    Package { copy: Option<PathBuf> },
+    /// Unpacked (a developer's folder): loaded from there, as there.
+    Folder(PathBuf),
 }
 
 /// What a profile has.
@@ -72,7 +84,13 @@ pub struct Found {
     pub bookmarks: Vec<Bookmark>,
     pub history: Vec<Visit>,
     pub extensions: Vec<Extension>,
+    /// Site icons of the bookmarks' and history's sites: host → image
+    /// (PNG, or SVG from Firefox).
+    pub icons: Vec<(String, Vec<u8>)>,
 }
+
+/// Icons for at most this many sites (the most visited ones first).
+const ICON_SITES: usize = 3000;
 
 // ---- finding them ----------------------------------------------------------
 
@@ -203,12 +221,101 @@ fn chromium_profiles(browser: &str, root: &Path) -> Vec<Source> {
 pub fn read(source: &Source, now: i64) -> Result<Found, String> {
     let since = now - HISTORY_DAYS * 86_400;
     let work = tempdir()?;
-    let result = match source.family {
+    let mut result = match source.family {
         Family::Firefox => read_firefox(&source.dir, &work, since),
         Family::Chromium => read_chromium(&source.dir, &work, since),
     };
+    if let Ok(found) = &mut result {
+        // icons are a bonus: without them the rest still comes
+        let icons = match source.family {
+            Family::Firefox => firefox_icons(&source.dir, &work),
+            Family::Chromium => chromium_icons(&source.dir, &work),
+        };
+        match icons {
+            Ok(icons) => found.icons = pick_icons(found, icons),
+            Err(e) => log::info!("import: no site icons: {e}"),
+        }
+    }
     let _ = std::fs::remove_dir_all(&work);
     result
+}
+
+/// (page or icon address, image, width) of every icon the browser keeps.
+type IconRow = (String, Vec<u8>, i64);
+
+/// Firefox's favicons.sqlite: icons of pages, and sites' own (root) ones.
+fn firefox_icons(dir: &Path, work: &Path) -> Result<Vec<IconRow>, String> {
+    let file = dir.join("favicons.sqlite");
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let db = open_copy(&file, work)?;
+    let q = |e: rusqlite::Error| format!("favicons.sqlite: {e}");
+    let mut st = db
+        .prepare(
+            "SELECT p.page_url, i.data, i.width FROM moz_icons_to_pages ip
+               JOIN moz_pages_w_icons p ON p.id = ip.page_id JOIN moz_icons i ON i.id = ip.icon_id
+             WHERE length(i.data) > 0
+             UNION ALL
+             SELECT icon_url, data, width FROM moz_icons WHERE root = 1 AND length(data) > 0",
+        )
+        .map_err(q)?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(q)?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+/// Chromium's Favicons database: PNG bitmaps of each page's icon.
+fn chromium_icons(dir: &Path, work: &Path) -> Result<Vec<IconRow>, String> {
+    let file = dir.join("Favicons");
+    if !file.exists() {
+        return Ok(Vec::new());
+    }
+    let db = open_copy(&file, work)?;
+    let q = |e: rusqlite::Error| format!("Favicons: {e}");
+    let mut st = db
+        .prepare(
+            "SELECT m.page_url, b.image_data, b.width FROM icon_mapping m
+               JOIN favicon_bitmaps b ON b.icon_id = m.icon_id
+             WHERE length(b.image_data) > 0",
+        )
+        .map_err(q)?;
+    let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(q)?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
+/// One icon per site of the bookmarks and history: the size closest to
+/// 32 px (sharp at 16 px on any screen), small ones last.
+fn pick_icons(found: &Found, rows: Vec<IconRow>) -> Vec<(String, Vec<u8>)> {
+    let mut visits: HashMap<String, usize> = HashMap::new();
+    for url in found.bookmarks.iter().map(|b| &b.url) {
+        if let Some(h) = crate::favicons::host(url) {
+            *visits.entry(h).or_default() += 1_000_000;
+        }
+    }
+    for url in found.history.iter().map(|v| &v.url) {
+        if let Some(h) = crate::favicons::host(url) {
+            *visits.entry(h).or_default() += 1;
+        }
+    }
+    let mut sites: Vec<(&String, &usize)> = visits.iter().collect();
+    sites.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    let wanted: std::collections::HashSet<&String> = sites.into_iter().take(ICON_SITES).map(|(h, _)| h).collect();
+    let score = |width: i64| if width < 16 { 1000 + (16 - width) } else { (width - 32).abs() };
+    let mut best: HashMap<String, (i64, Vec<u8>)> = HashMap::new();
+    for (url, data, width) in rows {
+        let Some(host) = crate::favicons::host(&url).filter(|h| wanted.contains(h)) else { continue };
+        // SVG has no width in Firefox's table: as good as any
+        let s = if data.starts_with(b"<") || width <= 0 { 1 } else { score(width) };
+        match best.get(&host) {
+            Some((known, _)) if *known <= s => {}
+            _ => {
+                best.insert(host, (s, data));
+            }
+        }
+    }
+    let mut out: Vec<(String, Vec<u8>)> = best.into_iter().map(|(h, (_, d))| (h, d)).collect();
+    out.sort();
+    out
 }
 
 fn tempdir() -> Result<PathBuf, String> {
@@ -312,7 +419,7 @@ fn read_firefox(dir: &Path, work: &Path, since: i64) -> Result<Found, String> {
         .filter_map(Result::ok)
         .filter(|v| web(&v.url))
         .collect();
-    Ok(Found { bookmarks, history, extensions: Vec::new() })
+    Ok(Found { bookmarks, history, extensions: Vec::new(), icons: Vec::new() })
 }
 
 fn read_chromium(dir: &Path, work: &Path, since: i64) -> Result<Found, String> {
@@ -394,18 +501,42 @@ fn chromium_extensions(dir: &Path) -> Vec<Extension> {
         .iter()
         .filter(|(id, s)| {
             surf_extensions::crx::is_id(id)
-                // 1: installed by the user (internal), from the Web Store
-                && s["location"].as_i64() == Some(1)
-                && s["from_webstore"].as_bool() != Some(false)
                 // turned off ones stay behind
                 && s["disable_reasons"].as_array().is_none_or(|a| a.is_empty())
                 && s["disable_reasons"].as_i64().is_none_or(|r| r == 0)
                 && s["state"].as_i64().is_none_or(|st| st == 1)
         })
-        .map(|(id, s)| Extension { id: id.clone(), name: extension_name(dir, id, s) })
+        .filter_map(|(id, s)| {
+            let from = match s["location"].as_i64()? {
+                // installed by the user: from the store or a package
+                1 => Origin::Package { copy: installed_copy(dir, id, s) },
+                // unpacked: from the extensions page, or --load-extension
+                4 | 8 => {
+                    let path = PathBuf::from(s["path"].as_str()?);
+                    if !path.is_absolute() || !path.join("manifest.json").is_file() {
+                        return None;
+                    }
+                    Origin::Folder(path)
+                }
+                // the browser's own, policies', other programs'
+                _ => return None,
+            };
+            Some(Extension { id: id.clone(), name: extension_name(dir, id, s), from })
+        })
         .collect();
     out.sort_by_key(|e| e.name.to_lowercase());
     out
+}
+
+/// The folder the browser installed a package into: `path` in its settings
+/// (`<id>/<version>`), else the newest version there.
+fn installed_copy(dir: &Path, id: &str, settings: &Value) -> Option<PathBuf> {
+    let root = dir.join("Extensions");
+    let named = settings["path"].as_str().map(|p| root.join(p)).filter(|p| p.starts_with(root.join(id)));
+    named.filter(|p| p.join("manifest.json").is_file()).or_else(|| {
+        let versions = std::fs::read_dir(root.join(id)).ok()?;
+        versions.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.join("manifest.json").is_file()).max()
+    })
 }
 
 /// Its name: from the preferences, else its manifest (localized names
@@ -486,6 +617,22 @@ mod tests {
         )
         .unwrap();
         drop(db);
+        // a: page icons at 16 and 32 px (32 wins); b: the site's own icon;
+        // elsewhere.example: no bookmark or visit, so not wanted
+        let db = Connection::open(profile.join("favicons.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE moz_icons (id INTEGER PRIMARY KEY, icon_url TEXT, width INTEGER, root INTEGER, data BLOB);
+             CREATE TABLE moz_pages_w_icons (id INTEGER PRIMARY KEY, page_url TEXT);
+             CREATE TABLE moz_icons_to_pages (page_id INTEGER, icon_id INTEGER);
+             INSERT INTO moz_icons VALUES (1, 'https://a.example/i.png', 16, 0, x'0116');
+             INSERT INTO moz_icons VALUES (2, 'https://a.example/i.png', 32, 0, x'0132');
+             INSERT INTO moz_icons VALUES (3, 'https://b.example/favicon.ico', 16, 1, x'02');
+             INSERT INTO moz_icons VALUES (4, 'https://elsewhere.example/favicon.ico', 16, 1, x'03');
+             INSERT INTO moz_pages_w_icons VALUES (1, 'https://a.example/');
+             INSERT INTO moz_icons_to_pages VALUES (1, 1), (1, 2);",
+        )
+        .unwrap();
+        drop(db);
         let sources = find(&home);
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].label(), "Firefox");
@@ -510,6 +657,7 @@ mod tests {
                 Visit { url: "https://a.example/".into(), title: "A".into(), time: 1_799_999_000 },
             ]
         );
+        assert_eq!(found.icons, [("a.example".to_string(), vec![1, 0x32]), ("b.example".to_string(), vec![2])]);
         std::fs::remove_dir_all(&home).unwrap();
     }
 
@@ -533,11 +681,24 @@ mod tests {
         )
         .unwrap();
         let ext = "aapbdbdomjkkjkaonfhkkikfgjllcleb";
+        let side = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        let dev = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let gone = "cccccccccccccccccccccccccccccccc";
+        let dev_dir = home.join("src/my-extension");
+        std::fs::create_dir_all(&dev_dir).unwrap();
+        std::fs::write(dev_dir.join("manifest.json"), "{}").unwrap();
+        let dev_dir = dev_dir.display();
+        let side_dir = profile.join("Extensions").join(side).join("1.0_0");
+        std::fs::create_dir_all(&side_dir).unwrap();
+        std::fs::write(side_dir.join("manifest.json"), "{}").unwrap();
         std::fs::write(
             profile.join("Secure Preferences"),
             format!(
                 r#"{{"extensions":{{"settings":{{
-                    "{ext}":{{"location":1,"from_webstore":true,"state":1}},
+                    "{ext}":{{"location":1,"from_webstore":true,"state":1,"path":"{ext}/2.0.16_0"}},
+                    "{side}":{{"location":1,"from_webstore":false,"manifest":{{"name":"Sideloaded"}}}},
+                    "{dev}":{{"location":4,"path":"{dev_dir}","manifest":{{"name":"Mine"}}}},
+                    "{gone}":{{"location":4,"path":"/nonexistent/x","manifest":{{"name":"Gone"}}}},
                     "mhjfbmdgcfjbbpaeojofohoefgiehjai":{{"location":5,"manifest":{{"name":"PDF Viewer"}}}},
                     "nmmhkkegccagdldgiimedpiccmgmieda":{{"location":1,"from_webstore":true,"disable_reasons":[1]}}}}}}}}"#
             ),
@@ -558,6 +719,15 @@ mod tests {
         let t = (NOW - 60 + CHROMIUM_EPOCH) * 1_000_000;
         db.execute("INSERT INTO visits VALUES (1, 1, ?1), (2, 2, ?1)", [t]).unwrap();
         drop(db);
+        let db = Connection::open(profile.join("Favicons")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE icon_mapping (id INTEGER PRIMARY KEY, page_url TEXT, icon_id INTEGER);
+             CREATE TABLE favicon_bitmaps (id INTEGER PRIMARY KEY, icon_id INTEGER, image_data BLOB, width INTEGER);
+             INSERT INTO icon_mapping VALUES (1, 'https://bar.example/', 1), (2, 'https://o.example/x', 2);
+             INSERT INTO favicon_bitmaps VALUES (1, 1, x'0116', 16), (2, 1, x'0164', 64), (3, 2, x'', 16);",
+        )
+        .unwrap();
+        drop(db);
         let sources = find(&home);
         assert_eq!(sources.len(), 1);
         assert_eq!(sources[0].label(), "Google Chrome");
@@ -568,7 +738,24 @@ mod tests {
             [("https://bar.example/", ""), ("https://w.example/", "Work"), ("https://o.example/", "Other Bookmarks")]
         );
         assert_eq!(found.history, [Visit { url: "https://bar.example/".into(), title: "Bar".into(), time: NOW - 60 }]);
-        assert_eq!(found.extensions, [Extension { id: ext.into(), name: "Translate".into() }]);
+        // 64 px is nearer 32 than 16 is not: |64-32| = 32 > |16-32| = 16
+        assert_eq!(found.icons, [("bar.example".to_string(), vec![1, 0x16])]);
+        assert_eq!(
+            found.extensions,
+            [
+                Extension { id: dev.into(), name: "Mine".into(), from: Origin::Folder(home.join("src/my-extension")) },
+                Extension {
+                    id: side.into(),
+                    name: "Sideloaded".into(),
+                    from: Origin::Package { copy: Some(side_dir) }
+                },
+                Extension {
+                    id: ext.into(),
+                    name: "Translate".into(),
+                    from: Origin::Package { copy: Some(mdir.clone()) }
+                },
+            ]
+        );
         std::fs::remove_dir_all(&home).unwrap();
     }
 

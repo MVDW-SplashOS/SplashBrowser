@@ -35,9 +35,12 @@ installs), and imports:
   nested folders join their top folder); ones Surf already has are skipped;
 - history: the last year's visits (up to 100,000), which also fill the new
   tab page's most visited sites;
-- extensions (Chrome-family browsers only): the ones installed from the
-  Chrome Web Store are added from the store again, with the usual dialog
-  for each. Ones the store no longer has are skipped.
+- site icons of those bookmarks and pages (for sites Surf has none for);
+- extensions (Chrome-family browsers only), with the usual dialog for each.
+  Packaged ones come from the Chrome Web Store when it has them (signed,
+  and updated from there); otherwise, as with ungoogled-chromium's or
+  sideloaded ones, the other browser's installed copy is added (its key
+  keeps its id). Unpacked ones are loaded from their folder, as there.
 
 The other browser's files are only read, from copies, so that browser may
 keep running. Outside SplashOS, the last page offers to make Surf the
@@ -462,8 +465,8 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   to restart for the open ones, and remembers that GPU (the renderer
   name in `$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; delete it to
   try again).
-- Importing brings bookmarks, history and extensions; not passwords,
-  cookies or open tabs.
+- Importing brings bookmarks, history, site icons and extensions; not
+  passwords, cookies or open tabs.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
   The SplashOS CEF build (`engine/patches/splash`) makes up for that (see

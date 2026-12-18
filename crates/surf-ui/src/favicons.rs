@@ -66,6 +66,46 @@ pub fn put(url: &str, icon: &gdk::Texture) {
     }
 }
 
+/// Adds icons another browser had (host → PNG, or another image format)
+/// for the sites that have none here yet. Returns how many were added.
+pub fn import(icons: &[(String, Vec<u8>)]) -> usize {
+    let dir = dir();
+    if std::fs::create_dir_all(&dir).is_err() {
+        return 0;
+    }
+    let mut added = 0;
+    for (host, data) in icons {
+        // the same check `host` makes for a file name
+        if host.is_empty() || host.starts_with('.') || host.contains(['\\', '/']) {
+            continue;
+        }
+        let path = dir.join(format!("{host}.png"));
+        if path.exists() {
+            continue;
+        }
+        let png = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
+            data.clone()
+        } else {
+            match gdk::Texture::from_bytes(&glib::Bytes::from(data)) {
+                Ok(t) => t.save_to_png_bytes().to_vec(),
+                Err(_) => continue,
+            }
+        };
+        if std::fs::write(&path, png).is_ok() {
+            // a site looked up before had no icon: look again
+            CACHE.with_borrow_mut(|cache| cache.remove(host));
+            added += 1;
+        }
+    }
+    if added > 0 {
+        let listeners: Vec<_> = LISTENERS.with_borrow(|l| l.clone());
+        for f in listeners {
+            f();
+        }
+    }
+    added
+}
+
 /// `f` runs when a site's icon changes.
 pub fn connect_changed(f: impl Fn() + 'static) {
     LISTENERS.with_borrow_mut(|l| l.push(Rc::new(f)));
