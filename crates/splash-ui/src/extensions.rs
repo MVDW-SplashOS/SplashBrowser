@@ -886,45 +886,6 @@ fn extension_menu(
 /// Chrome sizes a popup to its page, from 25×25 up to 800×600.
 const POPUP_MIN: (i32, i32) = (25, 25);
 const POPUP_MAX: (i32, i32) = (800, 600);
-/// What the page needs, as Chrome's auto-resizing popups measure it: laid
-/// out at its least width (`min-content`: Blink's FrameViewAutoSizeInfo
-/// takes the layout's ComputeMinimumWidth, so text wraps and the page's
-/// min-width decides) and no height, how far its
-/// content reaches; then its own style is put back (one task: nothing is
-/// drawn meanwhile). So popups shrink as well as grow, and a page clipping
-/// itself (Passbolt's 380px panel in an `overflow: hidden` wrapper) still
-/// counts. Positioned elements (tooltips, hidden menus) don't. Measured
-/// scrolled to the top: a field focused in the still small popup scrolls
-/// its wrappers (Passbolt's passphrase), and all came out too high, the
-/// popup too short. Also how far
-/// the page overflows now, at the popup's height (`w`x`h`x`over`): a page
-/// whose height follows the window's measures too small that way, and would
-/// scroll. Only what scrolls (the page, `overflow: auto` boxes): text
-/// fields and clipped text overflow by a few pixels at any size, and the
-/// popup grew by those forever (Passbolt). Not the width: a vertical
-/// scrollbar takes some, and the popup would grow by it.
-const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document.body; if (!b) return '0x0x0'; \
-    let eh = d.scrollHeight - d.clientHeight; const kids = b.getElementsByTagName('*'); \
-    for (let i = 0; i < kids.length && i < 3000; i++) { const e = kids[i]; \
-      if (e.scrollHeight - e.clientHeight <= eh || e.matches('input, textarea, select')) continue; \
-      const o = getComputedStyle(e).overflowY; if (o === 'auto' || o === 'scroll') eh = e.scrollHeight - e.clientHeight; } \
-    const scrolled = []; for (const e of [d, b, ...kids]) if (e.scrollTop || e.scrollLeft) scrolled.push([e, e.scrollLeft, e.scrollTop]); \
-    for (const [e] of scrolled) e.scrollTo(0, 0); \
-    const saved = d.getAttribute('style'); \
-    d.style.setProperty('width', 'min-content', 'important'); \
-    d.style.setProperty('height', '0', 'important'); d.style.setProperty('min-height', '0', 'important'); \
-    const cs = getComputedStyle(b), br = b.getBoundingClientRect(); \
-    let w = br.right, h = br.bottom; \
-    const all = b.getElementsByTagName('*'); \
-    for (let i = 0; i < all.length && i < 3000; i++) { \
-      const r = all[i].getBoundingClientRect(); if (!r.width || !r.height) continue; \
-      const p = getComputedStyle(all[i]).position; if (p === 'absolute' || p === 'fixed') continue; \
-      w = Math.max(w, r.right); h = Math.max(h, r.bottom); } \
-    w += parseFloat(cs.marginRight) || 0; h += parseFloat(cs.marginBottom) || 0; \
-    if (saved === null) d.removeAttribute('style'); else d.setAttribute('style', saved); \
-    for (const [e, x, y] of scrolled) e.scrollTo(x, y); \
-    return Math.ceil(w) + 'x' + Math.ceil(h) + 'x' + (eh > 1 ? eh : 0); })()";
-
 fn show_popup(button: &gtk::Widget, url: &str) {
     // from the button inside a menu button: that closes any popover of its
     // own but its menu (the popup lasted a frame)
@@ -934,9 +895,8 @@ fn show_popup(button: &gtk::Widget, url: &str) {
     let view = WebView::new();
     // to the extension, the tab in front stays the current tab
     view.hide_from_extensions();
-    // the popup's size is what the page measures, held by this box: the
-    // view itself would ask for the size of the frame it drew last, one
-    // frame behind the page (the popup jumped)
+    // the popup's size is what the page asks for, held by this box: the
+    // view itself would ask for the size of the frame it drew last
     let frame = gtk::ScrolledWindow::builder()
         .child(&view)
         .hscrollbar_policy(gtk::PolicyType::External)
@@ -960,72 +920,35 @@ fn show_popup(button: &gtk::Widget, url: &str) {
             b.set_has_tooltip(false);
         }
     });
-    // the page decides the popup's size, which follows it while open: pages
-    // such as Passbolt's draw themselves after loading, and grow
-    let (weak, held) = (view.downgrade(), frame.downgrade());
-    // the least size at which the page did not overflow: the popup never
-    // goes back below it (it would overflow again: back and forth)
-    let floor = Rc::new(Cell::new(0));
-    // the overflow the popup last grew by, at which height: if growing did
-    // not shrink it, it follows the popup's size and growing is given up
-    // (overflow, height then, floor before)
-    let grew = Rc::new(Cell::new(None::<(i32, i32, i32)>));
-    let given_up = Rc::new(Cell::new(false));
-    // measurements since it opened: shown when one changes nothing, or at
-    // the latest after a second (a page that keeps changing)
-    let ticks = Rc::new(Cell::new(0u32));
-    glib::timeout_add_local(Duration::from_millis(100), move || {
-        let Some(view) = weak.upgrade().filter(|v| !v.is_closed()) else { return glib::ControlFlow::Break };
-        let Some(frame) = held.upgrade() else { return glib::ControlFlow::Break };
-        if view.is_loading() {
+    // sized by its page as in Chrome: Blink lays it out at the least size
+    // and measures it (FrameViewAutoSizeInfo), following it while open;
+    // the box takes that size
+    view.set_auto_resize(POPUP_MIN, POPUP_MAX);
+    let sized = Rc::new(Cell::new(false));
+    let (held, got) = (frame.downgrade(), sized.clone());
+    view.connect_closure(
+        "auto-resized",
+        false,
+        glib::closure_local!(move |_: WebView, w: i32, h: i32| {
+            if let Some(frame) = held.upgrade() {
+                log::debug!("extension popup: {w}x{h}");
+                frame.set_size_request(w, h);
+                got.set(true);
+            }
+        }),
+    );
+    // shown, as Chrome does, once the page has loaded and has its size (and
+    // a frame drawn at it); at the latest after 1.5s
+    let (weak, pop, started) = (view.downgrade(), popover.downgrade(), std::time::Instant::now());
+    glib::timeout_add_local(Duration::from_millis(16), move || {
+        let (Some(view), Some(p)) = (weak.upgrade(), pop.upgrade()) else { return glib::ControlFlow::Break };
+        let ready = sized.get() && !view.is_loading();
+        if !ready && started.elapsed() < Duration::from_millis(1500) {
             return glib::ControlFlow::Continue;
         }
-        let (held, floor, ticks, grew, given_up) =
-            (frame.downgrade(), floor.clone(), ticks.clone(), grew.clone(), given_up.clone());
-        view.evaluate(SIZE_JS, move |size| {
-            let (Some(frame), Some(size)) = (held.upgrade(), size) else { return };
-            let n: Vec<i32> = size.split('x').filter_map(|v| v.parse().ok()).collect();
-            let [w, h, over] = n[..] else { return };
-            let now = frame.height();
-            let width = w.clamp(POPUP_MIN.0, POPUP_MAX.0);
-            match grew.get() {
-                // not at the page's width yet: text wraps otherwise, and the
-                // overflow says nothing (the first, at the popup's 52×28)
-                _ if frame.width() != width => {}
-                // not resized yet: the overflow is from before
-                Some((_, at, _)) if now == at => {}
-                // grown by it, and it overflows as much: it follows the
-                // popup's size; back, and no more
-                Some((by, _, before)) if over >= by => {
-                    floor.set(before);
-                    grew.set(None);
-                    given_up.set(true);
-                }
-                _ if !given_up.get() && over > 1 && now > 0 && now < POPUP_MAX.1 => {
-                    let before = floor.get();
-                    floor.set(before.max(now + over));
-                    grew.set(Some((over, now, before)));
-                }
-                // it helped (or nothing overflows): later overflow, from a
-                // new screen of the page, is judged afresh
-                _ => grew.set(None),
-            }
-            let want = (w.clamp(POPUP_MIN.0, POPUP_MAX.0), h.max(floor.get()).clamp(POPUP_MIN.1, POPUP_MAX.1));
-            log::trace!("extension popup: measured {size} at {}x{now}, floor {}", frame.width(), floor.get());
-            let changed = frame.size_request() != want;
-            if changed {
-                log::debug!("extension popup: page {w}x{h}, popup {}x{}", want.0, want.1);
-                frame.set_size_request(want.0, want.1);
-            }
-            ticks.set(ticks.get() + 1);
-            if (!changed || ticks.get() >= 10)
-                && let Some(p) = frame.ancestor(gtk::Popover::static_type()).filter(|p| p.opacity() == 0.0)
-            {
-                // the page drew at this size 100ms ago: shown as it is
-                p.set_opacity(1.0);
-            }
-        });
-        glib::ControlFlow::Continue
+        glib::timeout_add_local_once(Duration::from_millis(32), move || p.set_opacity(1.0));
+        log::debug!("extension popup: shown after {:?}", started.elapsed());
+        glib::ControlFlow::Break
     });
     // window.close() in the popup closes it
     let p = popover.downgrade();

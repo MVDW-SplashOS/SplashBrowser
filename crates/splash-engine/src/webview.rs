@@ -39,6 +39,9 @@ pub(crate) enum FrameMode {
     Dmabuf,
 }
 
+/// Least and greatest (width, height).
+type SizeRange = ((i32, i32), (i32, i32));
+
 mod imp {
     use super::*;
 
@@ -98,6 +101,9 @@ mod imp {
         pub(super) pip_popup: glib::WeakRef<super::WebView>,
 
         pub(super) browser: RefCell<Option<cef::Browser>>,
+        /// Sized by its page between these (min, max), as Chrome's
+        /// extension popups: set_auto_resize().
+        pub(super) auto_resize: Cell<Option<super::SizeRange>>,
         /// Pages in the in-memory private session (set before the browser starts).
         pub(super) private: Cell<bool>,
         /// Pages in the Tor session (also private; set before the browser starts).
@@ -174,6 +180,9 @@ mod imp {
                     Signal::builder("show-requested").build(),
                     // The browser is gone; the widget can be dropped.
                     Signal::builder("closed").build(),
+                    // Auto-resizing (set_auto_resize): the size the page
+                    // laid itself out at, width and height.
+                    Signal::builder("auto-resized").param_types([i32::static_type(), i32::static_type()]).build(),
                 ]
             })
         }
@@ -837,6 +846,9 @@ impl WebView {
         log::debug!("browser {} created, frame mode {:?}", browser.identifier(), imp.mode.get());
         let id = browser.identifier();
         *imp.browser.borrow_mut() = Some(browser);
+        if let Some((min, max)) = imp.auto_resize.get() {
+            self.apply_auto_resize(min, max);
+        }
         if imp.hidden_from_extensions.get() {
             crate::extension_tabs::hide_from_extensions(id);
         }
@@ -872,6 +884,26 @@ impl WebView {
             }
             self.emit_by_name::<()>("closed", &[]);
         }
+    }
+
+    /// Let the page decide the view's size, between `min` and `max`, as
+    /// Chrome does for extension popups: Blink lays the page out at the
+    /// least size and measures it (FrameViewAutoSizeInfo), and
+    /// "auto-resized" tells the size; the widget should then be given it.
+    pub fn set_auto_resize(&self, min: (i32, i32), max: (i32, i32)) {
+        self.imp().auto_resize.set(Some((min, max)));
+        self.apply_auto_resize(min, max);
+    }
+
+    fn apply_auto_resize(&self, min: (i32, i32), max: (i32, i32)) {
+        if let Some(h) = self.host() {
+            let (min, max) = (cef::Size { width: min.0, height: min.1 }, cef::Size { width: max.0, height: max.1 });
+            h.set_auto_resize_enabled(1, Some(&min), Some(&max));
+        }
+    }
+
+    pub(crate) fn auto_resized(&self, width: i32, height: i32) {
+        self.emit_by_name::<()>("auto-resized", &[&width, &height]);
     }
 
     pub(crate) fn show_context_menu(&self, menu: ContextMenu) {

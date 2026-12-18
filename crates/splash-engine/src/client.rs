@@ -410,6 +410,15 @@ wrap_display_handler! {
             }
         }
 
+        fn on_auto_resize(&self, _browser: Option<&mut Browser>, new_size: Option<&Size>) -> ::std::os::raw::c_int {
+            if let (Some(view), Some(size)) = (self.view.upgrade(), new_size) {
+                let (w, h) = (size.width, size.height);
+                // on CEF's UI thread, which is GTK's
+                glib::idle_add_local_once(move || view.auto_resized(w, h));
+            }
+            1
+        }
+
         fn on_title_change(&self, _browser: Option<&mut Browser>, title: Option<&CefString>) {
             if let (Some(view), Some(title)) = (self.view.upgrade(), title) {
                 view.set_title(&title.to_string());
