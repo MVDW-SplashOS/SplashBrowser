@@ -36,6 +36,11 @@ installs), and imports:
 - history: the last year's visits (up to 100,000), which also fill the new
   tab page's most visited sites;
 - site icons of those bookmarks and pages (for sites Surf has none for);
+- cookies, so sites keep you signed in. Firefox's are read as they are;
+  Chromium browsers encrypt theirs with a password in the desktop's
+  keyring (the Secret Service: GNOME Keyring, KeePassXC…), which Surf
+  reads (a locked keyring asks to be opened). Cookies of Firefox
+  containers stay behind;
 - extensions (Chrome-family browsers only), with the usual dialog for each.
   Packaged ones come from the Chrome Web Store when it has them (signed,
   and updated from there); otherwise, as with ungoogled-chromium's or
@@ -45,6 +50,15 @@ installs), and imports:
 The other browser's files are only read, from copies, so that browser may
 keep running. Outside SplashOS, the last page offers to make Surf the
 default browser.
+
+### Deleting the profile
+
+Settings → Profile → Delete Profile… deletes everything Surf keeps about
+you: bookmarks, history, cookies and site data, extensions and settings.
+Chromium holds its profile while it runs, so Surf restarts and deletes it
+before it starts again; then it welcomes you as new. Downloaded files, the
+filter lists and the logs stay. (On SplashOS, Surf's settings are a page
+of SplashOS Settings, which has no such button yet.)
 
 ### Extensions
 
@@ -465,8 +479,10 @@ once a day into `$XDG_DATA_HOME/surf-browser/paywall/` (or
   to restart for the open ones, and remembers that GPU (the renderer
   name in `$XDG_CACHE_HOME/surf-browser/gpu-frames-failed`; delete it to
   try again).
-- Importing brings bookmarks, history, site icons and extensions; not
-  passwords, cookies or open tabs.
+- Importing brings bookmarks, history, site icons, cookies and
+  extensions; not passwords or open tabs. Chromium cookies need the
+  Secret Service: with KWallet (KDE's default for Chrome) they cannot be
+  decrypted, and the import says how many stayed behind.
 - Popups (`target=_blank`, `window.open`) open as tabs without `window.opener`.
 - Extensions: CEF pages are not Chrome tabs (in no window or tab strip).
   The SplashOS CEF build (`engine/patches/splash`) makes up for that (see

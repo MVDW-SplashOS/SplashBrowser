@@ -22,6 +22,7 @@
 
 mod adblock;
 mod client;
+mod cookies;
 mod devtools;
 mod dnd;
 mod downloads;
@@ -49,6 +50,7 @@ mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
+pub use cookies::{ImportedCookie, import_cookies};
 pub use devtools::{DevTools, ListenerId};
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, continue_download, pause_download,

@@ -30,6 +30,9 @@ log = "0.4"
 env_logger = "0.11"
 serde_json = "1"
 base64 = "0.22"
+# Chromium's cookie encryption on Linux (AES-128-CBC), for importing them
+aes = "0.8"
+cbc = "0.1"
 # Bypass Paywalls Clean's rules are JavaScript regular expressions (lookahead)
 fancy-regex = "0.21"
 # filter list updates (rustls, as in SplashOS Downloads)

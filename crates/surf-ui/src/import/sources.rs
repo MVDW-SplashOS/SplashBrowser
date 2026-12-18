@@ -87,6 +87,7 @@ pub struct Found {
     /// Site icons of the bookmarks' and history's sites: host → image
     /// (PNG, or SVG from Firefox).
     pub icons: Vec<(String, Vec<u8>)>,
+    pub cookies: super::cookies::Cookies,
 }
 
 /// Icons for at most this many sites (the most visited ones first).
@@ -204,7 +205,7 @@ fn chromium_profiles(browser: &str, root: &Path) -> Vec<Source> {
     dirs.into_iter()
         .filter(|(d, _)| {
             let dir = root.join(d);
-            dir.join("Bookmarks").exists() || dir.join("History").exists()
+            ["Bookmarks", "History", "Network/Cookies", "Cookies"].iter().any(|f| dir.join(f).exists())
         })
         .map(|(d, name)| Source {
             browser: browser.to_string(),
@@ -234,6 +235,14 @@ pub fn read(source: &Source, now: i64) -> Result<Found, String> {
         match icons {
             Ok(icons) => found.icons = pick_icons(found, icons),
             Err(e) => log::info!("import: no site icons: {e}"),
+        }
+        let cookies = match source.family {
+            Family::Firefox => super::cookies::firefox(&source.dir, &work, now),
+            Family::Chromium => super::cookies::chromium(&source.dir, &work, now),
+        };
+        match cookies {
+            Ok(cookies) => found.cookies = cookies,
+            Err(e) => log::info!("import: no cookies: {e}"),
         }
     }
     let _ = std::fs::remove_dir_all(&work);
@@ -329,7 +338,7 @@ fn tempdir() -> Result<PathBuf, String> {
 }
 
 /// A copy of the database `file` (with its write-ahead log), opened.
-fn open_copy(file: &Path, work: &Path) -> Result<Connection, String> {
+pub(super) fn open_copy(file: &Path, work: &Path) -> Result<Connection, String> {
     let name = file.file_name().ok_or("no file name")?;
     let copy = work.join(name);
     std::fs::copy(file, &copy).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -419,7 +428,7 @@ fn read_firefox(dir: &Path, work: &Path, since: i64) -> Result<Found, String> {
         .filter_map(Result::ok)
         .filter(|v| web(&v.url))
         .collect();
-    Ok(Found { bookmarks, history, extensions: Vec::new(), icons: Vec::new() })
+    Ok(Found { bookmarks, history, extensions: Vec::new(), icons: Vec::new(), cookies: Default::default() })
 }
 
 fn read_chromium(dir: &Path, work: &Path, since: i64) -> Result<Found, String> {

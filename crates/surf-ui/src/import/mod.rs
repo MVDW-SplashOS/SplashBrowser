@@ -3,6 +3,7 @@
 //! offers it. The main menu's "Import Browser Data…" opens the import page
 //! by itself.
 
+pub mod cookies;
 pub mod sources;
 
 use std::cell::{Cell, RefCell};
@@ -42,7 +43,7 @@ pub fn show(window: &gtk::Window, welcome: bool) {
     let home = glib::home_dir();
     let found = sources::find(&home);
     log::info!("import: {} profile(s) of other browsers", found.len());
-    let dialog = adw::Dialog::builder().content_width(460).content_height(600).build();
+    let dialog = adw::Dialog::builder().content_width(460).content_height(660).build();
     let nav = adw::NavigationView::new();
     let state = Rc::new(Flow {
         dialog: dialog.clone(),
@@ -157,7 +158,8 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
     let bookmarks_row = adw::SwitchRow::builder().title("Bookmarks").active(true).build();
     let history_row = adw::SwitchRow::builder().title("History").active(true).build();
     let extensions_row = adw::SwitchRow::builder().title("Extensions").active(true).build();
-    for r in [&bookmarks_row, &history_row, &extensions_row] {
+    let cookies_row = adw::SwitchRow::builder().title("Cookies").active(true).build();
+    for r in [&bookmarks_row, &history_row, &cookies_row, &extensions_row] {
         what.add(r);
     }
     prefs.add(&what);
@@ -178,8 +180,14 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
     let generation = Rc::new(Cell::new(0u32));
     let look = {
         let (flow, read, generation) = (Rc::downgrade(flow), read.clone(), generation.clone());
-        let (b, h, e, button, spinner) =
-            (bookmarks_row.clone(), history_row.clone(), extensions_row.clone(), button.clone(), spinner.clone());
+        let (b, h, e, c, button, spinner) = (
+            bookmarks_row.clone(),
+            history_row.clone(),
+            extensions_row.clone(),
+            cookies_row.clone(),
+            button.clone(),
+            spinner.clone(),
+        );
         move |index: u32| {
             let Some(source) = flow.upgrade().and_then(|f| f.sources.get(index as usize).cloned()) else { return };
             let this = generation.get() + 1;
@@ -187,14 +195,15 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
             *read.borrow_mut() = None;
             button.set_sensitive(false);
             spinner.set_visible(true);
-            for row in [&b, &h, &e] {
+            for row in [&b, &h, &e, &c] {
                 row.set_subtitle("Looking…");
                 row.set_sensitive(false);
             }
             e.set_visible(source.family == Family::Chromium);
             let task = gio::spawn_blocking(move || sources::read(&source, history::now()));
             let (read, generation) = (read.clone(), generation.clone());
-            let (b, h, e, button, spinner) = (b.clone(), h.clone(), e.clone(), button.clone(), spinner.clone());
+            let (b, h, e, c, button, spinner) =
+                (b.clone(), h.clone(), e.clone(), c.clone(), button.clone(), spinner.clone());
             glib::spawn_future_local(async move {
                 let result = task.await.unwrap_or_else(|_| Err("reading stopped".into()));
                 if generation.get() != this {
@@ -203,13 +212,13 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
                 spinner.set_visible(false);
                 match result {
                     Ok(found) => {
-                        describe(&b, &h, &e, &found);
+                        describe(&b, &h, &e, &c, &found);
                         button.set_sensitive(true);
                         *read.borrow_mut() = Some(found);
                     }
                     Err(err) => {
                         log::warn!("import: {err}");
-                        for row in [&b, &h, &e] {
+                        for row in [&b, &h, &e, &c] {
                             row.set_subtitle("Could not be read");
                         }
                     }
@@ -232,6 +241,7 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
             bookmarks_row.is_active(),
             history_row.is_active(),
             extensions_row.is_active() && extensions_row.is_visible(),
+            cookies_row.is_active(),
         );
         log::info!("import from {source}: {summary:?}");
         flow.nav.push(&done_page(&flow, &source, &summary));
@@ -240,14 +250,25 @@ fn import_page(flow: &Rc<Flow>) -> adw::NavigationPage {
 }
 
 /// The rows' subtitles: how much there is.
-fn describe(b: &adw::SwitchRow, h: &adw::SwitchRow, e: &adw::SwitchRow, found: &Found) {
+fn describe(b: &adw::SwitchRow, h: &adw::SwitchRow, e: &adw::SwitchRow, c: &adw::SwitchRow, found: &Found) {
     let pages = found.history.iter().map(|v| v.url.as_str()).collect::<std::collections::HashSet<_>>().len();
     let lines = [
         (b, count(found.bookmarks.len(), "bookmark", "bookmarks")),
         (h, format!("{} from the last year", count(pages, "page", "pages"))),
         (e, {
             let names: Vec<&str> = found.extensions.iter().map(|x| x.name.as_str()).collect();
-            if names.is_empty() { "None from the Chrome Web Store".to_string() } else { names.join(", ") }
+            if names.is_empty() { "None".to_string() } else { names.join(", ") }
+        }),
+        (c, {
+            let sites = found.cookies.sites();
+            let mut text = format!("Stay signed in: {}", count(sites, "site", "sites"));
+            if found.cookies.locked > 0 {
+                text = format!(
+                    "{text}; {} could not be unlocked (the keyring is closed or not there)",
+                    count(found.cookies.locked, "cookie", "cookies")
+                );
+            }
+            text
         }),
     ];
     for (row, text) in lines {
@@ -256,6 +277,7 @@ fn describe(b: &adw::SwitchRow, h: &adw::SwitchRow, e: &adw::SwitchRow, found: &
     b.set_sensitive(!found.bookmarks.is_empty());
     h.set_sensitive(pages > 0);
     e.set_sensitive(!found.extensions.is_empty());
+    c.set_sensitive(!found.cookies.cookies.is_empty());
 }
 
 fn count(n: usize, one: &str, many: &str) -> String {
@@ -267,10 +289,31 @@ struct Summary {
     bookmarks: usize,
     pages: usize,
     extensions: usize,
+    cookies: usize,
 }
 
-fn apply(flow: &Flow, found: Found, bookmarks: bool, history: bool, extensions: bool) -> Summary {
+fn apply(flow: &Flow, found: Found, bookmarks: bool, history: bool, extensions: bool, cookies: bool) -> Summary {
     let mut summary = Summary::default();
+    if cookies {
+        let list: Vec<surf_engine::ImportedCookie> = found
+            .cookies
+            .cookies
+            .iter()
+            .map(|c| surf_engine::ImportedCookie {
+                domain: c.domain.clone(),
+                name: c.name.clone(),
+                value: c.value.clone(),
+                path: c.path.clone(),
+                secure: c.secure,
+                http_only: c.http_only,
+                same_site: c.same_site,
+                expires: c.expires,
+                created: c.created,
+                last_access: c.last_access,
+            })
+            .collect();
+        summary.cookies = surf_engine::import_cookies(&list);
+    }
     // the icons of the sites that come over
     let mut sites = std::collections::HashSet::new();
     if bookmarks {
@@ -308,14 +351,19 @@ fn done_page(flow: &Rc<Flow>, source: &str, summary: &Summary) -> adw::Navigatio
     if summary.pages > 0 {
         lines.push(format!("{} of history", count(summary.pages, "page", "pages")));
     }
+    if summary.cookies > 0 {
+        lines.push(count(summary.cookies, "cookie", "cookies"));
+    }
     let mut description = if lines.is_empty() {
         format!("Everything from {source} was here already.")
     } else {
-        format!("Imported {} from {source}.", lines.join(" and "))
+        let last = lines.pop().unwrap_or_default();
+        let list = if lines.is_empty() { last } else { format!("{} and {last}", lines.join(", ")) };
+        format!("Imported {list} from {source}.")
     };
     if summary.extensions > 0 {
         description.push_str(&format!(
-            " {} from the Chrome Web Store next: each asks before it is added.",
+            " {} next: each asks before it is added.",
             count(summary.extensions, "extension comes", "extensions come")
         ));
     }

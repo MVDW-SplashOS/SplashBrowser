@@ -38,6 +38,8 @@ fn main() -> ExitCode {
         migrate::show_error(&e);
         return ExitCode::FAILURE;
     }
+    // the user asked for a start as new (Settings → Delete Profile)
+    surf_ui::profile::delete_if_requested();
     // on SplashOS file choosers are SplashFiles', through the portal
     surf_ui::file_chooser::use_portal();
     init_logging();
@@ -202,8 +204,12 @@ fn main() -> ExitCode {
         #[weak]
         app,
         move |_, _| {
-            let uris: Vec<String> = BROWSER_WINDOWS
-                .with_borrow(|ws| ws.iter().filter(|b| !b.is_private()).flat_map(|b| b.uris()).collect());
+            // a deleted profile takes its pages with it
+            let uris: Vec<String> = if surf_ui::profile::delete_requested() {
+                Vec::new()
+            } else {
+                BROWSER_WINDOWS.with_borrow(|ws| ws.iter().filter(|b| !b.is_private()).flat_map(|b| b.uris()).collect())
+            };
             RESTART.with_borrow_mut(|r| *r = Some(uris));
             log::info!("restart: closing the windows");
             for window in app.windows() {
@@ -282,6 +288,7 @@ fn main() -> ExitCode {
         // the same process image again: the app's D-Bus name goes with exec
         use std::os::unix::process::CommandExt;
         let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(&args[0]));
+        restore_stderr();
         let err = std::process::Command::new(exe).args(uris).exec();
         eprintln!("cannot restart: {err}");
     }
@@ -571,6 +578,19 @@ fn log_file() -> Option<std::fs::File> {
     std::fs::File::create(path).ok()
 }
 
+/// The real stderr while fd 2 is the log's pipe (-1: not teed).
+static REAL_STDERR: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// Puts the real stderr back on fd 2: before exec, whose new process would
+/// otherwise write into a pipe nobody reads any more (and die of it).
+fn restore_stderr() {
+    let fd = REAL_STDERR.load(Ordering::Relaxed);
+    if fd >= 0 {
+        // SAFETY: fd is the saved stderr, open for the process's life
+        unsafe { libc::dup2(fd, 2) };
+    }
+}
+
 /// Points fd 2 at a pipe whose reader writes to the real stderr and `file`.
 fn tee_stderr(mut file: std::fs::File) {
     use std::io::{Read, Write};
@@ -588,6 +608,7 @@ fn tee_stderr(mut file: std::fs::File) {
             return;
         }
         libc::close(fds[1]);
+        REAL_STDERR.store(saved, Ordering::Relaxed);
         let mut reader = std::fs::File::from_raw_fd(fds[0]);
         let mut terminal = std::fs::File::from_raw_fd(saved);
         std::thread::spawn(move || {

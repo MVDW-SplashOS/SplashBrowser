@@ -48,6 +48,21 @@ pub fn show(parent: &impl IsA<gtk::Widget>, prefs: &Prefs) {
     }
     sync(prefs, &conditions);
     let dialog = adw::PreferencesDialog::builder().title("Settings").build();
+    // a start as new
+    let profile = adw::PreferencesGroup::builder()
+        .title("Profile")
+        .description("Everything Surf keeps about you, on this computer.")
+        .build();
+    let delete = adw::ButtonRow::builder().title("Delete Profile…").build();
+    delete.add_css_class("destructive-action");
+    let d = dialog.downgrade();
+    delete.connect_activated(move |_| {
+        if let Some(d) = d.upgrade() {
+            crate::profile::ask_delete(&d);
+        }
+    });
+    profile.add(&delete);
+    page.add(&profile);
     dialog.add(&page);
     // other rows follow what a change turns on or off
     let (c, p) = (conditions.clone(), prefs.clone());

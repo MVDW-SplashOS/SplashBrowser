@@ -18,6 +18,7 @@ pub mod import;
 mod new_tab_page;
 mod omnibox;
 pub mod prefs;
+pub mod profile;
 pub mod prompts;
 mod settings_dialog;
 pub mod shields;
