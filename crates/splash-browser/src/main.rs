@@ -30,6 +30,8 @@ fn main() -> ExitCode {
     if let Some(code) = splash_engine::run_subprocess() {
         return ExitCode::from(code.clamp(0, 255) as u8);
     }
+    // on SplashOS file choosers are SplashFiles', through the portal
+    splash_ui::file_chooser::use_portal();
     init_logging();
 
     let args: Vec<String> = std::env::args().collect();
@@ -96,6 +98,7 @@ fn main() -> ExitCode {
 
     // downloads go through SplashOS Downloads
     splash_ui::downloads::install();
+    splash_ui::file_chooser::install();
     // the Web Store's "Add to Chrome" goes through our installer
     splash_engine::set_store_handler(splash_ui::extensions::store_request);
     splash_ui::extensions::check_updates();

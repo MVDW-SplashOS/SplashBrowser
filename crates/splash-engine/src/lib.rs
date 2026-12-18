@@ -25,6 +25,7 @@ mod client;
 mod downloads;
 mod egl;
 mod extension_tabs;
+mod file_dialog;
 mod frames;
 mod https_first;
 mod keys;
@@ -47,6 +48,7 @@ pub use downloads::{
     set_download_observer, set_scheme_handler,
 };
 pub use extension_tabs::{post_host_message, query_host, set_host_handler};
+pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use runtime::{Config, Runtime, run_subprocess};

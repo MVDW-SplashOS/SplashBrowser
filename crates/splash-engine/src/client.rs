@@ -209,6 +209,7 @@ fn client(view: &WebView) -> Client {
         SplashRequestHandler::new(weak.clone()),
         crate::downloads::SplashDownloadHandler::new(view.downgrade()),
         crate::menu::handler(weak.clone()),
+        crate::file_dialog::SplashDialogHandler::new(view.downgrade()),
         weak,
     )
 }
@@ -265,6 +266,7 @@ wrap_client! {
         request: RequestHandler,
         download: DownloadHandler,
         menu: ContextMenuHandler,
+        dialog: DialogHandler,
         view: View,
     }
 
@@ -276,6 +278,7 @@ wrap_client! {
         fn request_handler(&self) -> Option<RequestHandler> { Some(self.request.clone()) }
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
+        fn dialog_handler(&self) -> Option<DialogHandler> { Some(self.dialog.clone()) }
 
         fn on_process_message_received(
             &self,

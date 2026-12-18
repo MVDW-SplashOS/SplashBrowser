@@ -177,6 +177,15 @@ On SplashOS without Downloads running, files go to the Downloads folder
 and pages can still be saved, but videos cannot. The save dialog is `GtkFileChooserNative`: the
 newer `GtkFileDialog` has no choices.
 
+### File choosers
+
+Pages' file choosers (`<input type=file>`, with what its `accept` allows as
+the filter; folders and Save too) are GTK's file dialog
+(`file_chooser.rs`, through the engine's `set_file_chooser`). GTK uses the
+desktop portal when there is one, so the desktop's own chooser shows; on
+SplashOS the browser also forces that (`GDK_DEBUG=portals`), and SplashOS
+points the FileChooser portal at SplashFiles.
+
 ### Content blocking data
 
 The browser reads `$XDG_DATA_HOME/splash-browser/adblock/` (or the directory in
@@ -265,7 +274,7 @@ copy is made at the uBlock Origin version in `UBLOCK_VERSION`.
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
 - Not handled yet: IME, drag and drop, DevTools,
-  JavaScript dialogs, permission prompts, file choosers (`<input type=file>`).
+  JavaScript dialogs, permission prompts.
 - Downloads: no pause/resume, and an interrupted download starts over.
 - Content blocking: no procedural cosmetic filters, and uBO's isolated-world
   scriptlets run in the page's world (see `spikes/adblock`).

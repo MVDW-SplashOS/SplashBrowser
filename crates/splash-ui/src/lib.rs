@@ -10,6 +10,7 @@ mod error_page;
 mod extension_host;
 pub mod extensions;
 mod favicons;
+pub mod file_chooser;
 pub mod history;
 mod new_tab_page;
 mod omnibox;
