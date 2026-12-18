@@ -16,7 +16,11 @@ fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
 }
 
 fn truncate(text: &str, max: usize) -> String {
-    if text.chars().count() > max { format!("{}…", text.chars().take(max).collect::<String>()) } else { text.to_string() }
+    if text.chars().count() > max {
+        format!("{}…", text.chars().take(max).collect::<String>())
+    } else {
+        text.to_string()
+    }
 }
 
 /// A primitive's text: strings quoted when `quote`.

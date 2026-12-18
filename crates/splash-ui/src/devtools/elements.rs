@@ -50,7 +50,11 @@ fn node_of(item: &glib::Object) -> Option<Rc<Node>> {
 }
 
 fn truncate(text: &str) -> String {
-    if text.chars().count() > MAX_TEXT { format!("{}…", text.chars().take(MAX_TEXT).collect::<String>()) } else { text.to_string() }
+    if text.chars().count() > MAX_TEXT {
+        format!("{}…", text.chars().take(MAX_TEXT).collect::<String>())
+    } else {
+        text.to_string()
+    }
 }
 
 fn esc(text: &str) -> String {
@@ -105,7 +109,11 @@ impl Node {
                 s
             }
             3 => format!("<span foreground=\"{}\">\"{}\"</span>", p.text, esc(&truncate(self.value.borrow().trim()))),
-            8 => format!("<span foreground=\"{}\">&lt;!--{}--&gt;</span>", p.comment, esc(&truncate(&self.value.borrow()))),
+            8 => format!(
+                "<span foreground=\"{}\">&lt;!--{}--&gt;</span>",
+                p.comment,
+                esc(&truncate(&self.value.borrow()))
+            ),
             10 => format!("<span foreground=\"{}\">&lt;!DOCTYPE {}&gt;</span>", p.comment, esc(&self.name)),
             9 => "#document".into(),
             11 => format!("<span foreground=\"{}\">{}</span>", p.comment, esc(&self.shadow)),
@@ -190,7 +198,8 @@ impl Elements {
         });
         let selection = gtk::SingleSelection::builder().model(&tree).autoselect(false).can_unselect(true).build();
         let factory = gtk::SignalListItemFactory::new();
-        let list = gtk::ListView::builder().model(&selection).factory(&factory).css_classes(["devtools-elements"]).build();
+        let list =
+            gtk::ListView::builder().model(&selection).factory(&factory).css_classes(["devtools-elements"]).build();
 
         let picker = gtk::ToggleButton::builder()
             .icon_name("find-location-symbolic")
@@ -199,7 +208,9 @@ impl Elements {
             .build();
         let bar = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(6).margin_bottom(6).build();
         bar.append(&picker);
-        bar.append(&gtk::Label::builder().label("Elements").css_classes(["dim-label"]).hexpand(true).xalign(0.0).build());
+        bar.append(
+            &gtk::Label::builder().label("Elements").css_classes(["dim-label"]).hexpand(true).xalign(0.0).build(),
+        );
 
         let rules = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -210,10 +221,17 @@ impl Elements {
             .margin_bottom(8)
             .build();
         let computed = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).build();
-        let computed_filter = gtk::SearchEntry::builder().placeholder_text("Filter").margin_start(6).margin_end(6).margin_top(6).build();
+        let computed_filter =
+            gtk::SearchEntry::builder().placeholder_text("Filter").margin_start(6).margin_end(6).margin_top(6).build();
         let computed_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         computed_box.append(&computed_filter);
-        computed_box.append(&gtk::ScrolledWindow::builder().child(&computed).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build());
+        computed_box.append(
+            &gtk::ScrolledWindow::builder()
+                .child(&computed)
+                .vexpand(true)
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .build(),
+        );
         let stack = gtk::Stack::new();
         stack.add_titled(
             &gtk::ScrolledWindow::builder().child(&rules).hscrollbar_policy(gtk::PolicyType::Never).build(),
@@ -221,7 +239,12 @@ impl Elements {
             "Styles",
         );
         stack.add_titled(&computed_box, Some("computed"), "Computed");
-        let switcher = gtk::StackSwitcher::builder().stack(&stack).halign(gtk::Align::Center).margin_top(4).margin_bottom(4).build();
+        let switcher = gtk::StackSwitcher::builder()
+            .stack(&stack)
+            .halign(gtk::Align::Center)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
         let styles = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         styles.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         styles.append(&switcher);
@@ -282,7 +305,8 @@ impl Elements {
         elements.picker.connect_toggled(move |b| {
             if let Some(e) = weak.upgrade() {
                 let mode = if b.is_active() { "searchForNode" } else { "none" };
-                e.session.send("Overlay.setInspectMode", json!({ "mode": mode, "highlightConfig": highlight_config() }));
+                e.session
+                    .send("Overlay.setInspectMode", json!({ "mode": mode, "highlightConfig": highlight_config() }));
             }
         });
         let weak = Rc::downgrade(&elements);
@@ -351,12 +375,16 @@ impl Elements {
                 return;
             };
             expander.set_list_row(Some(&row));
-            if let (Some(label), Some(node)) = (expander.child().and_downcast::<gtk::Label>(), node_of(row.upcast_ref())) {
+            if let (Some(label), Some(node)) =
+                (expander.child().and_downcast::<gtk::Label>(), node_of(row.upcast_ref()))
+            {
                 label.set_markup(&node.markup());
             }
         });
         factory.connect_unbind(|_, item| {
-            if let Some(expander) = item.downcast_ref::<gtk::ListItem>().and_then(|i| i.child()).and_downcast::<gtk::TreeExpander>() {
+            if let Some(expander) =
+                item.downcast_ref::<gtk::ListItem>().and_then(|i| i.child()).and_downcast::<gtk::TreeExpander>()
+            {
                 expander.set_list_row(None);
             }
         });
@@ -424,7 +452,10 @@ impl Elements {
         if let Some(list) = v.get("attributes").and_then(Value::as_array) {
             for pair in list.chunks(2) {
                 if let [k, val] = pair {
-                    attrs.push((k.as_str().unwrap_or_default().to_string(), val.as_str().unwrap_or_default().to_string()));
+                    attrs.push((
+                        k.as_str().unwrap_or_default().to_string(),
+                        val.as_str().unwrap_or_default().to_string(),
+                    ));
                 }
             }
         }
@@ -542,7 +573,8 @@ impl Elements {
     }
 
     fn position_where(&self, f: impl Fn(&Node) -> bool) -> Option<u32> {
-        (0..self.tree.n_items()).find(|&i| self.tree.row(i).and_upcast::<glib::Object>().and_then(|r| node_of(&r)).is_some_and(|n| f(&n)))
+        (0..self.tree.n_items())
+            .find(|&i| self.tree.row(i).and_upcast::<glib::Object>().and_then(|r| node_of(&r)).is_some_and(|n| f(&n)))
     }
 
     /// Opens the tree down to a node and selects it.
@@ -642,7 +674,11 @@ impl Elements {
         if shown.is_empty() && selector != "element.style" {
             return None;
         }
-        let block = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).css_classes(["card", "devtools-rule"]).build();
+        let block = gtk::Box::builder()
+            .orientation(gtk::Orientation::Vertical)
+            .spacing(2)
+            .css_classes(["card", "devtools-rule"])
+            .build();
         let head = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(6).build();
         head.append(
             &gtk::Label::builder()
@@ -668,7 +704,8 @@ impl Elements {
         }
         block.append(&head);
         for p in shown {
-            let important = if p.get("important").and_then(Value::as_bool).unwrap_or(false) { " !important" } else { "" };
+            let important =
+                if p.get("important").and_then(Value::as_bool).unwrap_or(false) { " !important" } else { "" };
             let value = str_of(p, "value").trim_end_matches("!important").trim();
             let text = format!("{}: {value}{important};", str_of(p, "name"));
             let label = gtk::Label::builder()
@@ -689,7 +726,13 @@ impl Elements {
             block.append(&label);
         }
         block.append(
-            &gtk::Label::builder().label("}").xalign(0.0).margin_start(8).margin_bottom(6).css_classes(["monospace", "heading"]).build(),
+            &gtk::Label::builder()
+                .label("}")
+                .xalign(0.0)
+                .margin_start(8)
+                .margin_bottom(6)
+                .css_classes(["monospace", "heading"])
+                .build(),
         );
         Some(block)
     }
@@ -756,8 +799,16 @@ impl Elements {
             .unwrap_or_default();
         props.sort();
         for (name, value) in props {
-            let row = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(1).margin_bottom(1).build();
-            row.append(&gtk::Label::builder().label(&name).xalign(0.0).width_chars(22).css_classes(["monospace", "dim-label"]).build());
+            let row =
+                gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(1).margin_bottom(1).build();
+            row.append(
+                &gtk::Label::builder()
+                    .label(&name)
+                    .xalign(0.0)
+                    .width_chars(22)
+                    .css_classes(["monospace", "dim-label"])
+                    .build(),
+            );
             row.append(
                 &gtk::Label::builder()
                     .label(&value)
@@ -815,7 +866,9 @@ impl Elements {
                 let shape = parent.shape();
                 let id = id_of("nodeId");
                 let store = &parent.children;
-                if let Some(i) = (0..store.n_items()).find(|&i| store.item(i).and_then(|o| node_of(&o)).is_some_and(|n| n.id == id)) {
+                if let Some(i) =
+                    (0..store.n_items()).find(|&i| store.item(i).and_then(|o| node_of(&o)).is_some_and(|n| n.id == id))
+                {
                     store.remove(i);
                 }
                 self.nodes.borrow_mut().remove(&id);
@@ -864,13 +917,18 @@ impl Elements {
             }
             "DOM.inlineStyleInvalidated" => {
                 let selected = self.selected.get();
-                if p.get("nodeIds").and_then(Value::as_array).is_some_and(|ids| ids.iter().any(|i| i.as_i64() == Some(selected))) {
+                if p.get("nodeIds")
+                    .and_then(Value::as_array)
+                    .is_some_and(|ids| ids.iter().any(|i| i.as_i64() == Some(selected)))
+                {
                     self.load_styles(selected);
                 }
             }
             "CSS.styleSheetAdded" => {
                 if let Some(h) = p.get("header") {
-                    self.sheets.borrow_mut().insert(str_of(h, "styleSheetId").to_string(), str_of(h, "sourceURL").to_string());
+                    self.sheets
+                        .borrow_mut()
+                        .insert(str_of(h, "styleSheetId").to_string(), str_of(h, "sourceURL").to_string());
                 }
             }
             "Overlay.inspectNodeRequested" => {

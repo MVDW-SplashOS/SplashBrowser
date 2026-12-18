@@ -28,7 +28,10 @@ const TYPES: [(&str, &[&str]); 10] = [
     ("Img", &["Image"]),
     ("Media", &["Media"]),
     ("WS", &["WebSocket"]),
-    ("Other", &["Other", "Manifest", "Ping", "CSPViolationReport", "Preflight", "SignedExchange", "TextTrack", "Prefetch"]),
+    (
+        "Other",
+        &["Other", "Manifest", "Ping", "CSPViolationReport", "Preflight", "SignedExchange", "TextTrack", "Prefetch"],
+    ),
 ];
 
 #[derive(Default)]
@@ -152,7 +155,13 @@ fn cell(width: i32, xalign: f32) -> gtk::Label {
         .build()
 }
 
-fn columns(name: &gtk::Label, status: &gtk::Label, kind: &gtk::Label, size: &gtk::Label, time: &gtk::Label) -> gtk::Box {
+fn columns(
+    name: &gtk::Label,
+    status: &gtk::Label,
+    kind: &gtk::Label,
+    size: &gtk::Label,
+    time: &gtk::Label,
+) -> gtk::Box {
     let row = gtk::Box::builder().spacing(8).margin_start(8).margin_end(8).margin_top(2).margin_bottom(2).build();
     name.set_hexpand(true);
     for l in [name, status, kind, size, time] {
@@ -167,7 +176,8 @@ impl Network {
         let names: Vec<&str> = TYPES.iter().map(|(l, _)| *l).collect();
         let types = gtk::DropDown::from_strings(&names);
         types.set_tooltip_text(Some("Type"));
-        let clear = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Clear").css_classes(["flat"]).build();
+        let clear =
+            gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Clear").css_classes(["flat"]).build();
         let bar = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(6).margin_bottom(6).build();
         bar.append(&search);
         bar.append(&types);
@@ -186,7 +196,10 @@ impl Network {
             &heading("Size", 62, 1.0),
             &heading("Time", 56, 1.0),
         );
-        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::Single).css_classes(["devtools-network"]).build();
+        let list = gtk::ListBox::builder()
+            .selection_mode(gtk::SelectionMode::Single)
+            .css_classes(["devtools-network"])
+            .build();
         let reload = gtk::Button::builder().label("Reload Page").halign(gtk::Align::Center).build();
         let empty = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
@@ -203,7 +216,8 @@ impl Network {
         );
         empty.append(&reload);
         let overlay = gtk::Overlay::new();
-        let scroller = gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let scroller =
+            gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
         overlay.set_child(Some(&scroller));
         overlay.add_overlay(&empty);
         let summary = gtk::Label::builder()
@@ -236,9 +250,19 @@ impl Network {
         );
         let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).vexpand(true).build();
         stack.add_titled(&body, Some("response"), "Response");
-        let switcher = gtk::StackSwitcher::builder().stack(&stack).halign(gtk::Align::Center).margin_top(4).margin_bottom(4).build();
-        let close = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close").css_classes(["flat"]).build();
-        let details_bar = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(4).margin_bottom(4).build();
+        let switcher = gtk::StackSwitcher::builder()
+            .stack(&stack)
+            .halign(gtk::Align::Center)
+            .margin_top(4)
+            .margin_bottom(4)
+            .build();
+        let close = gtk::Button::builder()
+            .icon_name("window-close-symbolic")
+            .tooltip_text("Close")
+            .css_classes(["flat"])
+            .build();
+        let details_bar =
+            gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(4).margin_bottom(4).build();
         switcher.set_hexpand(true);
         details_bar.append(&switcher);
         details_bar.append(&close);
@@ -416,7 +440,8 @@ impl Network {
     }
 
     fn add(&self, request: Request) -> usize {
-        let (name, status, kind, size, time) = (cell(80, 0.0), cell(46, 1.0), cell(70, 0.0), cell(62, 1.0), cell(56, 1.0));
+        let (name, status, kind, size, time) =
+            (cell(80, 0.0), cell(46, 1.0), cell(70, 0.0), cell(62, 1.0), cell(56, 1.0));
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         let row = gtk::ListBoxRow::builder().child(&columns(&name, &status, &kind, &size, &time)).build();
         row.set_widget_name(&request.id);
@@ -561,9 +586,8 @@ impl Network {
         let entries = self.entries.borrow();
         let r = &entries[index].request;
         let section = |title: &str| {
-            self.headers.append(
-                &gtk::Label::builder().label(title).xalign(0.0).margin_top(8).css_classes(["heading"]).build(),
-            );
+            self.headers
+                .append(&gtk::Label::builder().label(title).xalign(0.0).margin_top(8).css_classes(["heading"]).build());
         };
         let line = |name: &str, value: &str| {
             let row = gtk::Box::builder().spacing(8).build();
@@ -643,9 +667,7 @@ impl Network {
                 return;
             }
             let message = |text: &str| {
-                body.append(
-                    &gtk::Label::builder().label(text).vexpand(true).css_classes(["dim-label"]).build(),
-                );
+                body.append(&gtk::Label::builder().label(text).vexpand(true).css_classes(["dim-label"]).build());
             };
             let r = match r {
                 Ok(r) => r,

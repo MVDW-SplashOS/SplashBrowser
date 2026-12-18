@@ -723,8 +723,22 @@ impl Inner {
         );
 
         ui::action(app, w, "win", "bookmark-page", &["<Control>d"], with(|s| s.bookmark_current()));
-        ui::action(app, w, "win", "devtools", &["F12", "<Control><Shift>i"], with(|s| s.devtools(devtools::Open::Toggle)));
-        ui::action(app, w, "win", "devtools-console", &["<Control><Shift>j"], with(|s| s.devtools(devtools::Open::Console)));
+        ui::action(
+            app,
+            w,
+            "win",
+            "devtools",
+            &["F12", "<Control><Shift>i"],
+            with(|s| s.devtools(devtools::Open::Toggle)),
+        );
+        ui::action(
+            app,
+            w,
+            "win",
+            "devtools-console",
+            &["<Control><Shift>j"],
+            with(|s| s.devtools(devtools::Open::Console)),
+        );
         ui::action(app, w, "win", "devtools-pick", &["<Control><Shift>c"], with(|s| s.devtools(devtools::Open::Pick)));
         let store = bookmarks::store();
         let bar_action = gio::SimpleAction::new_stateful("bookmarks-bar", None, &store.bar_visible().to_variant());
@@ -2456,7 +2470,9 @@ impl Inner {
     }
 
     fn devtools_for(&self, page: &adw::TabPage, how: devtools::Open) {
-        let (Some(view), Some(dock)) = (self.tab_for_page(page), page.child().downcast::<gtk::Paned>().ok()) else { return };
+        let (Some(view), Some(dock)) = (self.tab_for_page(page), page.child().downcast::<gtk::Paned>().ok()) else {
+            return;
+        };
         devtools::show(&dock, &view, how);
     }
 

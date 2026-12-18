@@ -147,7 +147,8 @@ impl Panel {
             .show_start_title_buttons(false)
             .show_end_title_buttons(false)
             .build();
-        let close_button = gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close DevTools (F12)").build();
+        let close_button =
+            gtk::Button::builder().icon_name("window-close-symbolic").tooltip_text("Close DevTools (F12)").build();
         header.pack_end(&close_button);
         let root = adw::ToolbarView::builder().content(&stack).width_request(320).build();
         root.add_top_bar(&header);

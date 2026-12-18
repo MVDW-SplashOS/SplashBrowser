@@ -49,6 +49,7 @@ mod webview;
 
 pub use adblock::{set_blocker, set_content_blocking};
 pub use client::{end_private_session, end_tor_session, new_tor_circuit_for_site, new_tor_circuits};
+pub use devtools::{DevTools, ListenerId};
 pub use downloads::{
     DownloadProgress, DownloadRequest, DownloadState, PageFormat, cancel_download, set_download_handler,
     set_download_observer, set_scheme_handler,
@@ -58,7 +59,6 @@ pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
-pub use devtools::{DevTools, ListenerId};
 pub use prompts::{
     JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, reset_site_permissions, set_prompts,
     site_permissions,

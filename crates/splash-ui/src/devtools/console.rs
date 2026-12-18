@@ -59,15 +59,21 @@ fn source(url: &str, line: Option<i64>) -> String {
 
 impl Console {
     pub fn new(session: Rc<DevTools>) -> Rc<Self> {
-        let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["devtools-console"]).build();
-        let scroller = gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
+        let list =
+            gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["devtools-console"]).build();
+        let scroller =
+            gtk::ScrolledWindow::builder().child(&list).vexpand(true).hscrollbar_policy(gtk::PolicyType::Never).build();
         let entry = gtk::Entry::builder()
             .placeholder_text("JavaScript")
             .css_classes(["monospace", "devtools-prompt"])
             .primary_icon_name("go-next-symbolic")
             .build();
         let filter = gtk::SearchEntry::builder().placeholder_text("Filter").hexpand(true).build();
-        let clear = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Clear Console").css_classes(["flat"]).build();
+        let clear = gtk::Button::builder()
+            .icon_name("user-trash-symbolic")
+            .tooltip_text("Clear Console")
+            .css_classes(["flat"])
+            .build();
         let bar = gtk::Box::builder().spacing(6).margin_start(6).margin_end(6).margin_top(6).margin_bottom(6).build();
         bar.append(&filter);
         bar.append(&clear);
@@ -288,7 +294,9 @@ impl Console {
                     _ => Level::Info,
                 };
                 let frame = params.pointer("/stackTrace/callFrames/0");
-                let src = frame.map(|f| source(str_of(f, "url"), f.get("lineNumber").and_then(Value::as_i64))).unwrap_or_default();
+                let src = frame
+                    .map(|f| source(str_of(f, "url"), f.get("lineNumber").and_then(Value::as_i64)))
+                    .unwrap_or_default();
                 let objects = remote::widgets(&self.session, &args);
                 // a format string takes the objects into the text; otherwise
                 // objects are shown by their widgets, the rest as text
