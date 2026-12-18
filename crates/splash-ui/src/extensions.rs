@@ -881,8 +881,18 @@ fn extension_menu(
 
 /// Chrome sizes a popup to its page, up to 800×600.
 const POPUP_MAX: (i32, i32) = (800, 600);
+/// The page's size: what it scrolls to, or what its laid-out elements
+/// need (Passbolt's panel is 380px wide inside an `overflow: hidden`
+/// wrapper, so the page itself never scrolls wider than the popup).
+/// Positioned elements (tooltips, hidden menus) don't count.
 const SIZE_JS: &str = "(() => { const d = document.documentElement, b = document.body || d; \
-    return Math.ceil(Math.max(d.scrollWidth, b.scrollWidth)) + 'x' + Math.ceil(Math.max(d.scrollHeight, b.scrollHeight)); })()";
+    let w = Math.max(d.scrollWidth, b.scrollWidth), h = Math.max(d.scrollHeight, b.scrollHeight); \
+    const all = b.getElementsByTagName('*'); \
+    for (let i = 0; i < all.length && i < 3000; i++) { \
+      const r = all[i].getBoundingClientRect(); if (!r.width || !r.height) continue; \
+      const p = getComputedStyle(all[i]).position; if (p === 'absolute' || p === 'fixed') continue; \
+      w = Math.max(w, r.right + scrollX); h = Math.max(h, r.bottom + scrollY); } \
+    return Math.ceil(w) + 'x' + Math.ceil(h); })()";
 
 fn show_popup(button: &gtk::Widget, url: &str) {
     let view = WebView::new();
