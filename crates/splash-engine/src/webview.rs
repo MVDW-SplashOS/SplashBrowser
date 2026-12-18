@@ -125,6 +125,7 @@ mod imp {
         /// Last pointer position; scroll events carry none.
         pub(crate) pointer: Cell<(f64, f64)>,
         pub(crate) dnd: crate::dnd::Target,
+        pub(crate) ime: crate::ime::Ime,
 
         pub(super) overlay: OnceCell<gtk::Overlay>,
         pub(super) picture: OnceCell<gtk::Picture>,
@@ -255,6 +256,11 @@ impl Default for WebView {
 thread_local! {
     /// Every view with a browser, for messages to all pages.
     static VIEWS: RefCell<Vec<glib::WeakRef<WebView>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The view showing CEF's browser `id`.
+pub(crate) fn view_by_browser_id(id: i32) -> Option<WebView> {
+    VIEWS.with_borrow(|views| views.iter().filter_map(|v| v.upgrade()).find(|v| v.browser_id() == Some(id)))
 }
 
 /// Certificate errors the user chose to ignore, until the browser closes:
@@ -1283,15 +1289,24 @@ impl WebView {
             self,
             #[upgrade_or]
             glib::Propagation::Proceed,
-            move |_, keyval, keycode, state| {
-                view.key_press(keyval, keycode, state);
+            move |c, keyval, keycode, state| {
+                let taken = c
+                    .current_event()
+                    .is_some_and(|e| matches!(view.ime_key(&e, keys::character(keyval)), crate::ime::Key::Taken));
+                if !taken {
+                    view.key_press(keyval, keycode, state);
+                }
                 glib::Propagation::Stop
             }
         ));
         key.connect_key_released(glib::clone!(
             #[weak(rename_to = view)]
             self,
-            move |_, keyval, keycode, state| {
+            move |c, keyval, keycode, state| {
+                // the input method sees releases too; the page always does
+                if let Some(e) = c.current_event() {
+                    view.ime_key(&e, 0);
+                }
                 view.key_release(keyval, keycode, state);
             }
         ));
@@ -1305,12 +1320,14 @@ impl WebView {
                 if let Some(h) = view.host() {
                     h.set_focus(1);
                 }
+                view.update_ime_focus(true);
             }
         ));
         focus.connect_leave(glib::clone!(
             #[weak(rename_to = view)]
             self,
             move |_| {
+                view.update_ime_focus(false);
                 if let Some(h) = view.host() {
                     h.set_focus(0);
                 }

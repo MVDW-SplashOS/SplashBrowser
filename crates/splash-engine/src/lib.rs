@@ -29,6 +29,7 @@ mod extension_tabs;
 mod file_dialog;
 mod frames;
 mod https_first;
+mod ime;
 mod keys;
 mod media;
 mod menu;

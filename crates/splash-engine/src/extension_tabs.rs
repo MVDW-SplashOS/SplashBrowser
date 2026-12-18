@@ -89,6 +89,10 @@ unsafe extern "C" fn on_host_message(json: *const c_char) {
     // SAFETY: CEF passes a NUL-terminated string valid for the call
     let text = unsafe { CStr::from_ptr(json) }.to_string_lossy();
     let Ok(message) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+    // the engine's own: a page's focused element, for the input method
+    if message.get("type").and_then(|t| t.as_str()) == Some("text_input") {
+        return crate::ime::on_text_input(&message);
+    }
     // out of the borrow: the handler may post back
     let handler = HOST.with_borrow(Clone::clone);
     if let Some(handler) = handler {

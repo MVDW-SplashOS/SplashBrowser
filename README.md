@@ -207,6 +207,17 @@ desktop portal when there is one, so the desktop's own chooser shows; on
 SplashOS the browser also forces that (`GDK_DEBUG=portals`), and SplashOS
 points the FileChooser portal at SplashFiles.
 
+### Input methods
+
+Input methods (Chinese, Japanese and Korean IMEs, the compositor's
+text-input, GTK's Ctrl+Shift+U and dead keys) work as in Chrome on Linux
+(`splash-engine/src/ime.rs`): on only while an editable element has focus, so
+page shortcuts stay keys elsewhere; with the password purpose in password
+fields; the candidate window at the caret. Keys the input method takes reach
+the page as keydown 229 with composition events, like Chrome. Which element
+has focus comes from SplashOS's CEF (from `cef-158.0.7.3`); with an older
+CEF the input method stays off.
+
 ### Drag and drop
 
 Pages take drops as in Chrome (`splash-engine/src/dnd.rs`): files from the
@@ -389,10 +400,10 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
   Chromium does not implement on desktop Linux, so services cap the
   resolution (as in Chrome on Linux). Most services also need H.264 and AAC,
   which Spotify's CEF builds leave out: SplashOS's cef package is our own
-  build with them (release `cef-158.0.7.2`, arguments in its notes). The
+  build with them (release `cef-158.0.7.3`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- Not handled yet: IME, DevTools.
+- Not handled yet: DevTools.
 - Downloads: no pause/resume, and an interrupted download starts over.
 - Content blocking: no procedural cosmetic filters, and uBO's isolated-world
   scriptlets run in the page's world (see `spikes/adblock`).
