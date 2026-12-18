@@ -47,6 +47,13 @@ const MIGRATIONS: &[&str] = &[
         cookie_banners INTEGER NOT NULL,
         paywalls INTEGER NOT NULL
      );",
+    // 3: camera and microphone answers per site (Chromium keeps the rest)
+    "CREATE TABLE site_permissions (
+        origin TEXT NOT NULL,
+        permission TEXT NOT NULL,
+        allowed INTEGER NOT NULL,
+        PRIMARY KEY (origin, permission)
+     );",
 ];
 
 pub fn path() -> PathBuf {

@@ -99,6 +99,7 @@ fn main() -> ExitCode {
     // downloads go through SplashOS Downloads
     splash_ui::downloads::install();
     splash_ui::file_chooser::install();
+    splash_ui::prompts::install();
     // the Web Store's "Add to Chrome" goes through our installer
     splash_engine::set_store_handler(splash_ui::extensions::store_request);
     splash_ui::extensions::check_updates();

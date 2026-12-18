@@ -110,12 +110,67 @@ pub fn show(entry: &gtk::Entry, rect: gdk::Rectangle, view: &WebView) {
         });
         content.append(&revoke);
     }
+    permissions(&content, &popover, view);
     popover.set_parent(entry);
     popover.connect_closed(|p| {
         let p = p.clone();
         glib::idle_add_local_once(move || p.unparent());
     });
     popover.popup();
+}
+
+/// "https://example.com/" of a page's address, as CEF names origins.
+pub(crate) fn origin_of(uri: &str) -> String {
+    glib::Uri::parse(uri, glib::UriFlags::NONE)
+        .ok()
+        .and_then(|u| {
+            let host = u.host()?;
+            let port = if u.port() > 0 { format!(":{}", u.port()) } else { String::new() };
+            Some(format!("{}://{host}{port}/", u.scheme()))
+        })
+        .unwrap_or_default()
+}
+
+/// What the site may do (answers to its permission requests), and a way to
+/// forget them.
+fn permissions(content: &gtk::Box, popover: &gtk::Popover, view: &WebView) {
+    let origin = origin_of(&view.uri());
+    let private = view.is_private();
+    let mut list = splash_engine::site_permissions(view);
+    for (p, allowed) in crate::prompts::remembered_for(private, &origin) {
+        list.retain(|(q, _)| *q != p);
+        list.push((p, allowed));
+    }
+    if list.is_empty() {
+        return;
+    }
+    content.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    content.append(&gtk::Label::builder().label("Permissions").css_classes(["heading"]).xalign(0.0).build());
+    for (p, allowed) in &list {
+        let (icon, text) = crate::prompts::describe(*p);
+        let row = gtk::Box::builder().spacing(10).build();
+        row.append(&gtk::Image::from_icon_name(icon));
+        row.append(&gtk::Label::builder().label(text).xalign(0.0).hexpand(true).wrap(true).build());
+        row.append(
+            &gtk::Label::builder()
+                .label(if *allowed { "Allowed" } else { "Blocked" })
+                .css_classes(["dim-label"])
+                .build(),
+        );
+        content.append(&row);
+    }
+    let reset = gtk::Button::builder().label("Reset Permissions").halign(gtk::Align::Start).build();
+    let (p, v) = (popover.downgrade(), view.downgrade());
+    reset.connect_clicked(move |_| {
+        if let Some(v) = v.upgrade() {
+            splash_engine::reset_site_permissions(&v);
+            crate::prompts::forget_site(private, &origin);
+        }
+        if let Some(p) = p.upgrade() {
+            p.popdown();
+        }
+    });
+    content.append(&reset);
 }
 
 fn date(unix: i64) -> String {

@@ -210,6 +210,8 @@ fn client(view: &WebView) -> Client {
         crate::downloads::SplashDownloadHandler::new(view.downgrade()),
         crate::menu::handler(weak.clone()),
         crate::file_dialog::SplashDialogHandler::new(view.downgrade()),
+        crate::prompts::SplashJsDialogHandler::new(view.downgrade()),
+        crate::prompts::SplashPermissionHandler::new(view.downgrade()),
         weak,
     )
 }
@@ -269,6 +271,8 @@ wrap_client! {
         download: DownloadHandler,
         menu: ContextMenuHandler,
         dialog: DialogHandler,
+        jsdialog: JsdialogHandler,
+        permission: PermissionHandler,
         view: View,
     }
 
@@ -281,6 +285,8 @@ wrap_client! {
         fn download_handler(&self) -> Option<DownloadHandler> { Some(self.download.clone()) }
         fn context_menu_handler(&self) -> Option<ContextMenuHandler> { Some(self.menu.clone()) }
         fn dialog_handler(&self) -> Option<DialogHandler> { Some(self.dialog.clone()) }
+        fn jsdialog_handler(&self) -> Option<JsdialogHandler> { Some(self.jsdialog.clone()) }
+        fn permission_handler(&self) -> Option<PermissionHandler> { Some(self.permission.clone()) }
 
         fn on_process_message_received(
             &self,

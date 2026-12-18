@@ -33,6 +33,7 @@ mod media;
 mod menu;
 mod paywall;
 mod pip;
+mod prompts;
 mod pump;
 mod query;
 mod runtime;
@@ -54,6 +55,10 @@ pub use file_dialog::{FileChooserMode, FileChooserRequest, set_file_chooser};
 pub use https_first::{HTTPS_UNAVAILABLE, set_https_first};
 pub use menu::{ContextMenu, Media, MediaKind};
 pub use paywall::{set_paywall_bypass, set_paywall_updates};
+pub use prompts::{
+    JsDialog, JsDialogKind, Permission, PermissionRequest, PromptEvent, reset_site_permissions, set_prompts,
+    site_permissions,
+};
 pub use runtime::{Config, Runtime, run_subprocess};
 pub use security::{Certificate, Security};
 pub use selftest::run as selftest_dmabuf;

@@ -525,7 +525,8 @@ pub fn style_private_windows() {
          .window-badge > button { min-width: 34px; min-height: 34px; padding: 0; }
          .tab-drag-icon { padding: 8px 14px; border-radius: 8px; background: @headerbar_bg_color; color: @headerbar_fg_color; box-shadow: 0 2px 6px alpha(black, 0.35); margin: 8px; }
          entry.not-secure > image:first-child { color: @error_color; }
-         tabbar tab { min-width: 200px; }",
+         tabbar tab { min-width: 200px; }
+         .bookmarks-bar button, button.bookmark { font-weight: normal; }",
     );
     tab_groups::style();
 }
@@ -2299,6 +2300,11 @@ impl Inner {
 
     pub(crate) fn extension_key(&self) -> &str {
         &self.ext_key
+    }
+
+    /// The address bar (permission prompts hang from it).
+    pub(crate) fn address_entry(&self) -> &gtk::Entry {
+        &self.entry
     }
 
     pub(crate) fn gtk_window(&self) -> &adw::ApplicationWindow {

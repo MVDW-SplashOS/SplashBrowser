@@ -207,6 +207,18 @@ desktop portal when there is one, so the desktop's own chooser shows; on
 SplashOS the browser also forces that (`GDK_DEBUG=portals`), and SplashOS
 points the FileChooser portal at SplashFiles.
 
+### Dialogs and permissions
+
+What pages ask (`prompts.rs`, through the engine's `set_prompts`) shows as in
+Chrome: `alert`, `confirm`, `prompt` and "Leave site?" as dialogs over the
+tab, headed with the site's name (a background tab's waits until it is in
+front); permission requests as a popover from the address bar, one at a
+time, Block or Allow (closing it is "not now"). Chromium keeps the answers
+per site; camera, microphone and screen answers it does not keep, so the
+browser does (`site_permissions` in the database; a private or Tor window's
+until the browser closes). The site information popover lists a site's
+answers, with Reset Permissions.
+
 ### Content blocking data
 
 The browser reads `$XDG_DATA_HOME/splash-browser/adblock/` (or the directory in
@@ -369,8 +381,7 @@ once a day into `$XDG_DATA_HOME/splash-browser/paywall/` (or
   build with them (release `cef-158.0.7.2`, arguments in its notes). The
   development tree (`.cef/`, from cef-dll-sys) still gets Spotify's; unpack
   ours over it to test protected video.
-- Not handled yet: IME, drag and drop, DevTools,
-  JavaScript dialogs, permission prompts.
+- Not handled yet: IME, drag and drop, DevTools.
 - Downloads: no pause/resume, and an interrupted download starts over.
 - Content blocking: no procedural cosmetic filters, and uBO's isolated-world
   scriptlets run in the page's world (see `spikes/adblock`).
